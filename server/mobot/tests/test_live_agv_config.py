@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from configure_live_agv import configure, local_address, settings_path
 from run_live_agv import load_configuration, read_device_key, check_journal_before_control, StartupBlocked
+from run_live_agv import main as run_adapter
 
 
 class AgvConfigurationTests(unittest.TestCase):
@@ -87,6 +88,7 @@ class AgvConfigurationTests(unittest.TestCase):
             db.execute("INSERT INTO agv_meta VALUES ('lane',?)", (json.dumps({'phase': 'READY', 'recovery': True}),))
         with self.assertRaises(StartupBlocked):
             check_journal_before_control(journal)
+
         with closing(sqlite3.connect(journal)) as db, db:
             self.assertTrue(json.loads(db.execute('SELECT value FROM agv_meta').fetchone()[0])['recovery'])
             db.execute('UPDATE agv_meta SET value=?', (json.dumps({'phase': 'CLOSED', 'recovery': False}),))
@@ -98,6 +100,31 @@ class AgvConfigurationTests(unittest.TestCase):
             db.execute('INSERT INTO agv_commands VALUES (?)', (json.dumps({'state': 'RUNNING'}),))
         with self.assertRaises(StartupBlocked):
             check_journal_before_control(journal)
+
+    def test_launcher_blocks_recovery_and_pending_work_before_device_control(self):
+        self.setup_profile()
+        profile_path = self.path.with_name('agv-adapter.json')
+        profile = json.loads(profile_path.read_text())
+        journal = self.path.with_name('startup-journal.sqlite3')
+        profile['journal_path'] = str(journal)
+        profile_path.write_text(json.dumps(profile))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'AGV'))
+        for recovery, state in ((True, None), (False, 'ACCEPTED'), (False, 'RUNNING')):
+            with self.subTest(recovery=recovery, state=state):
+                with closing(sqlite3.connect(journal)) as db, db:
+                    db.execute('CREATE TABLE IF NOT EXISTS agv_meta (key TEXT PRIMARY KEY, value TEXT)')
+                    db.execute('CREATE TABLE IF NOT EXISTS agv_commands (result TEXT)')
+                    db.execute('DELETE FROM agv_meta'); db.execute('DELETE FROM agv_commands')
+                    db.execute("INSERT INTO agv_meta VALUES ('lane',?)", (json.dumps({'phase':'READY','recovery':recovery}),))
+                    if state: db.execute('INSERT INTO agv_commands VALUES (?)', (json.dumps({'state':state}),))
+                before = journal.read_bytes()
+                with patch('sys.argv', ['run_live_agv', '--settings', str(self.path), '--confirmed-position', '2']), \
+                        patch('agv_client.AGVClient') as device, patch('device_adapter.serve') as listener, \
+                        self.assertRaises(SystemExit) as exit_result:
+                    run_adapter()
+                self.assertEqual(exit_result.exception.code, 1)
+                device.assert_not_called(); listener.assert_not_called()
+                self.assertEqual(journal.read_bytes(), before)
 
 
 if __name__ == '__main__':

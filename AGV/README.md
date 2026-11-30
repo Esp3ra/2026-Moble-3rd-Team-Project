@@ -128,6 +128,13 @@ powershell -NoProfile -File server/mobot/scripts/Start-AGV-Adapter.ps1 -CheckOnl
 전체 자동 운전에는 LINE·ARM·카메라·검사 준비도 필요하다. AGV만 연결됐다는 이유로
 합격 검사나 다른 장비 완료를 모의 생성하지 않는다.
 
+이 연동에는 조립·YOLO 모의 통과, 혼합시험 DB·실행기, 시험 전용 복구 버튼이 포함되지 않는다.
+실제 조립 완료·대기 자세 복귀 → 같은 회차의 검사 합격 저장 → IR2 정차 완료를 모두 확인한 뒤에만
+AGV 인수를 지시한다. ARM·YOLO가 미구현·미준비이면 준비 대기 또는 해당 단계에서 멈추는 것이
+정상 동작이다. WPF는 Alpha의 기존 주문·공정 시작·장비 상태·현장 대조 화면을 그대로 사용한다.
+불확정 journal을 실제 2번 배치만으로 정상 처리하지 않으며, 기존 업무 상태·명령 결과와 실물을
+대조한 뒤 복구해야 한다. 이 PR은 실제 ARM·YOLO를 포함한 전체 실물 공정 검증 완료를 뜻하지 않는다.
+
 추가 검증은 `server/mobot/tests/test_live_agv_config.py`와
 `test_agv_http_integration.py`에 있다. 후자는 임시 DB와 장비 대역을 사용하면서 실제
 어댑터 HTTP·완료 콜백·서버 DB·WPF 조회 API를 연결한다. 실차 시험과 구분한다.
