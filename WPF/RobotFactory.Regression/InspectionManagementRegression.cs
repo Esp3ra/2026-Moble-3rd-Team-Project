@@ -3,10 +3,13 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using RobotFactory.Admin.Services;
 using RobotFactory.Admin.ViewModels;
+using RobotFactory.Admin.Views;
 
 static partial class Program
 {
@@ -26,15 +29,25 @@ static partial class Program
                 view.InspectionDetails.Contains(wire.First.ToString()) && view.InspectionDetails.Contains(wire.Rework.ToString()),
                 "selected reinspection supplies its correlated metadata");
             Check(await view.InspectionImageAsync() is { Image.PixelWidth: 12 }, "reinspection JPEG");
+            var screen = CreateManagementView(view);
+            var tabs = (TabControl)screen.FindName("ManagementTabs");
+            await OpenManagementTab(screen, tabs, 0);
+            var picker = (ComboBox)screen.FindName("InspectionPicker");
+            var details = (TextBlock)screen.FindName("InspectionEvidenceDetails");
+            var photoState = (TextBlock)screen.FindName("InspectionPhotoState");
+            var photoButton = (Button)screen.FindName("OpenInspectionPhoto");
+            Check(Equals(picker.SelectedItem, view.SelectedInspectionChoice) && picker.Items.Count == 2 &&
+                details.Text.Contains(wire.Rework.ToString()) && photoButton.IsEnabled, $"inspection screen binds selection, details and photo action: {picker.SelectedItem}, {picker.Items.Count}, {details.Text}, {photoButton.IsEnabled}");
             var earlier = view.InspectionChoices.Single(item => item.Target.InspectionId == wire.First);
-            view.SelectedInspectionChoice = earlier;
+            picker.SelectedItem = earlier;
             await Until(() => view.Inspection?.InspectionId == wire.First.ToString());
             Check(view.Inspection is { AttemptNumber: 1, Verdict: "PART_MISSING" } &&
                 view.Inspection.Reasons.Contains("PART_MISSING") &&
                 await view.InspectionImageAsync() is { Image.PixelWidth: 8 }, "first inspection has its own verdict and JPEG");
             await view.RefreshAsync();
             await view.RefreshAsync();
-            Check(view.SelectedInspectionChoice?.Target == earlier.Target, "polling keeps a chosen prior inspection");
+            Check(view.SelectedInspectionChoice?.Target == earlier.Target && Equals(picker.SelectedItem, view.SelectedInspectionChoice) &&
+                details.Text.Contains(wire.First.ToString()), "polling preserves the earlier inspection in the actual picker");
 
             var delayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.HoldFirstPhoto = delayed;
@@ -77,12 +90,16 @@ static partial class Program
             view.SelectedInspectionChoice = earlier;
             view.SelectedInspectionChoice = later;
             await Until(() => view.Inspection?.InspectionId == wire.Second.ToString());
-            Check(view.InspectionPhotoStatus == "보관 사진 없음", "inspection without any photo");
+            Check(view.InspectionPhotoStatus == "보관 사진 없음" && photoState.Text == "보관 사진 없음" &&
+                !photoButton.IsEnabled, "inspection without any photo is reflected in the actual screen");
 
             Check(view.PalletRows.Single(row => row.Pallet.PalletId == "P-1").StateLabel == "작업자 회수 대기" &&
                 view.PalletRows.Single(row => row.Pallet.PalletId == "P-2").StateLabel.Contains("NEW_STAGE") &&
                 view.PalletRows.Single(row => row.Pallet.PalletId == "P-2").OrderId == wire.Order.ToString(),
                 "pallet state preserves manual return, unknown server code and matching cycle/order");
+            var palletList = (ListBox)screen.FindName("PalletList");
+            Check(palletList.Items.Count == 2 && palletList.Items[0] is PalletDisplay { StateLabel: "작업자 회수 대기" },
+                "dashboard pallet list receives the display records");
             Check(view.Stock.Single().UnitsLabel.Contains("재고 없음"), "zero quantity shown");
             view.AddedUnits = "0";
             Check(view.GetRestockEntry() is null && wire.RestockPosts.Count == 0, "invalid restock never posts");
@@ -95,10 +112,13 @@ static partial class Program
             Check(wire.RestockPosts.Count == 2 && wire.RestockPosts.Distinct().Count() == 1 && wire.Units == 3 &&
                 view.ActionStatus.Contains("3개 입고 확인"), "restock uses confirmed payload and same request ID on retry");
 
-            Check(view.Accounts.Count == 100 && view.CanLoadMoreAccounts, "first account page");
+            await OpenManagementTab(screen, tabs, 2);
+            var accountList = (ListBox)screen.FindName("AccountList");
+            var moreAccounts = (Button)screen.FindName("MoreAccounts");
+            Check(accountList.Items.Count == 100 && moreAccounts.IsEnabled, "dashboard account list and paging button bind to first page");
             await view.LoadMoreAccountsAsync();
             Check(view.Accounts.Count == 103 && view.Accounts.Select(account => account.AccountId).Distinct().Count() == 103 &&
-                !view.CanLoadMoreAccounts, "second page with duplicate account");
+                accountList.Items.Count == 103 && !moreAccounts.IsEnabled, "second page with duplicate account");
 
             view.NewLoginId = new string('x', 129);
             view.NewDisplayName = "검증";
@@ -137,6 +157,25 @@ static partial class Program
                 !await admin.CreateAccountAsync("test-only"), "ordinary administrator cannot use privileged actions");
         }
         finally { admin.Stop(); }
+    }
+
+    private static async Task OpenManagementTab(DashboardView screen, TabControl tabs, int index)
+    {
+        tabs.SelectedIndex = index;
+        screen.Measure(new Size(1500, 950));
+        screen.Arrange(new Rect(0, 0, 1500, 950));
+        screen.UpdateLayout();
+        await screen.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+    }
+
+    private static DashboardView CreateManagementView(DashboardViewModel model)
+    {
+        if (Application.Current is null) _ = new Application();
+        var theme = new Uri("pack://application:,,,/RobotFactory.Admin;component/Resources/Theme.xaml");
+        var resources = Application.Current!.Resources.MergedDictionaries;
+        if (!resources.Any(dictionary => dictionary.Source == theme))
+            resources.Add(new ResourceDictionary { Source = theme });
+        return new DashboardView { DataContext = model };
     }
 
     private sealed class ManagementWire : HttpMessageHandler
