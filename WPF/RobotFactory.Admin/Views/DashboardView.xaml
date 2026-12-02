@@ -56,7 +56,7 @@
      <Border Style="{StaticResource Card}" Margin="0,0,5,5"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="{Binding QrPanelTitle}" FontWeight="SemiBold"/>
       <Grid x:Name="QrPreview" DataContext="{x:Null}" IsVisibleChanged="QrPreview_VisibilityChanged" Background="#E7EDF3">
-       <TextBlock Text="카메라 연결 대기" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       <TextBlock Text="{Binding PreviewStatus, FallbackValue='카메라 연결 대기', TargetNullValue='카메라 연결 대기'}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding RoiFrame}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image>
       </Grid>
      </DockPanel></Border>

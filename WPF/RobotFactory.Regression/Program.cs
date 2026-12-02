@@ -286,6 +286,22 @@ static partial class Program
             await view.RefreshAsync();
             Check(view.ActionStatus.Contains("COMPLETED"),"lost plant action reply recovers via ticket polling while only plant snapshot is fresh");
             wire.Fail="";
+            // 5. 실제 DashboardView QrPreview 바인딩에서 CAM1 503 DEVICE_UNAVAILABLE 표시 -> CAM2~4 유지 -> 복구 검증
+            wire.FailCamera="cameras/CAM1/frame";wire.FailCameraStatus=HttpStatusCode.ServiceUnavailable;
+            if(Application.Current is null)_=new Application();
+            Application.Current!.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/RobotFactory.Admin;component/Resources/Theme.xaml")});
+            var viewControl=new RobotFactory.Admin.Views.DashboardView{DataContext=view};
+            var qrGrid=(System.Windows.Controls.Grid)viewControl.FindName("QrPreview");
+            var qrText=(System.Windows.Controls.TextBlock)qrGrid.Children[0];
+            using var qrVm=new QrRoiViewModel(new Uri(view.ServerAddress),view.AdminToken,view.ReportSessionExpired,new FactoryApiClient(http));
+            qrGrid.DataContext=qrVm;
+            qrVm.Start();
+            await Until(()=>qrText.Text.Contains("DEVICE_UNAVAILABLE"));
+            Check(qrVm.RoiFrame is null && qrText.Text.Contains("카메라 영상을 수신하지 못했습니다. [DEVICE_UNAVAILABLE] · QUERY_FIRST"),"CAM1 QrPreview bound TextBlock displays 503 DEVICE_UNAVAILABLE");
+            Check(view.Cam2 is not null && view.Cam3 is not null && view.Cam4 is not null,"CAM2~4 remain active while CAM1 fails");
+            wire.FailCamera="";wire.FailCameraStatus=HttpStatusCode.InternalServerError;
+            await Until(()=>qrVm.RoiFrame is not null && qrText.Text=="");
+            Check(qrVm.RoiFrame is not null && qrText.Text=="","CAM1 QrPreview recovers frame and clears error text");
         }
         finally{view.Stop();}
     }
