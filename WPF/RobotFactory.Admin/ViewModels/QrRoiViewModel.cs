@@ -30,6 +30,7 @@ public sealed class QrRoiViewModel : INotifyPropertyChanged, IDisposable
     public BitmapSource? FullFrame {get;private set;}
     public BitmapSource? RoiFrame {get;private set;}
     public string Message => frameError ?? statusError ?? statusMessage ?? "";
+    public string PreviewStatus => frameError ?? (FullFrame is null ? "카메라 연결 대기" : "");
     public string SelectionHint => previewOnly ? "드래그로 이 창의 확대 영역 선택"
         : canConfigure ? "드래그로 서버 판독 영역 설정" : "서버에 설정된 판독 영역";
     public string QrText=>status is {State:"READ" or "INVALID_QR"}?status.Text:status?.State=="MULTIPLE_QR"?string.Join("\n",status.DecodedValues):"—";
@@ -79,7 +80,7 @@ public sealed class QrRoiViewModel : INotifyPropertyChanged, IDisposable
             var clock=Stopwatch.StartNew();
             try
             {
-                var frame=await api.LiveFrameAsync(server,token,"cam1",cancellation);
+                var frame=await api.LiveFrameAsync(server,token,"cam1",cancellation,reportUnavailable:true);
                 cancellation.ThrowIfCancellationRequested();
                 var priorError=frameError;
                 if(frame is null)
@@ -94,10 +95,10 @@ public sealed class QrRoiViewModel : INotifyPropertyChanged, IDisposable
                     SetFrame(image);frameError=null;
                 }
                 fullStamp=frame?.CapturedAt;
-                if(priorError!=frameError)Notify(nameof(Message));
+                if(priorError!=frameError){Notify(nameof(Message));Notify(nameof(PreviewStatus));}
             }
             catch(Exception error)when(error is HttpRequestException or IOException or JsonException or OperationCanceledException or NotSupportedException or FormatException or COMException)
-            {if(SessionEnded(error))return;SetFrame(null);fullStamp=null;frameError=error.Message;Notify(nameof(Message));}
+            {if(SessionEnded(error))return;SetFrame(null);fullStamp=null;frameError=error.Message;Notify(nameof(Message));Notify(nameof(PreviewStatus));}
             var delay=FullFrame is null ? 250 : Math.Max(1,33-(int)clock.ElapsedMilliseconds);
             try{await Task.Delay(delay,cancellation);}catch(OperationCanceledException){break;}
         }
@@ -122,7 +123,7 @@ public sealed class QrRoiViewModel : INotifyPropertyChanged, IDisposable
     {
         bool availabilityChanged=(FullFrame is null)!=(image is null);
         FullFrame=image;Notify(nameof(FullFrame));UpdateCrop();
-        if(availabilityChanged)Notify(nameof(CanSetRoi));
+        if(availabilityChanged){Notify(nameof(CanSetRoi));Notify(nameof(PreviewStatus));}
     }
     private void UpdateCrop()
     {

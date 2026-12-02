@@ -25,9 +25,10 @@ public sealed record PalletV1(string PalletId,string? CycleId,string Stage,DateT
 }
 public sealed record OrderPageV1(List<AdminOrderV1> Orders,string? NextCursor);
 public sealed record PalletPageV1(List<PalletV1> Pallets,string? NextCursor);
-public sealed record DeviceV1(string DeviceId,string BootId,string Mode,string State,string? CycleId,string? ActiveCommandId,string? LastCompletedCommandId,DateTimeOffset ObservedAt,bool Online)
+public sealed record DeviceV1(string DeviceId,string BootId,string? Mode,string State,string? CycleId,string? ActiveCommandId,string? LastCompletedCommandId,DateTimeOffset ObservedAt,bool Online)
 {
     public string DisplayState=>State;
+    public string DisplayMode=>Mode switch { "AUTO"=>"자동","MANUAL" or null or ""=>"수동",_=>Mode };
     public string DisplayOnline=>Online ? " · 온라인" : " · 오프라인";
 }
 public sealed record FeedQrV1(string ReadId,int Attempt,string State);
@@ -107,17 +108,19 @@ public sealed class FactoryApiClient
     }
     public async Task<byte[]?> FrameAsync(Uri server,string token,string camera,CancellationToken cancellation)
         =>await ImageAsync(server,token,"cameras/"+camera.ToUpperInvariant()+"/frame",cancellation);
-    public Task<CameraFrameV1?> LiveFrameAsync(Uri server,string token,string camera,CancellationToken cancellation)
-        =>ImageDataAsync(server,token,"cameras/"+camera.ToUpperInvariant()+"/frame",cancellation);
+    public Task<CameraFrameV1?> LiveFrameAsync(Uri server,string token,string camera,CancellationToken cancellation,bool reportUnavailable=false)
+        =>ImageDataAsync(server,token,"cameras/"+camera.ToUpperInvariant()+"/frame",cancellation,reportUnavailable);
     public async Task<byte[]?> ImageAsync(Uri server,string token,string path,CancellationToken cancellation)
         =>(await ImageDataAsync(server,token,path,cancellation))?.Bytes;
-    private async Task<CameraFrameV1?> ImageDataAsync(Uri server,string token,string path,CancellationToken cancellation)
+    private async Task<CameraFrameV1?> ImageDataAsync(Uri server,string token,string path,CancellationToken cancellation,bool reportUnavailable=false)
     {
         using var request=new HttpRequestMessage(HttpMethod.Get,new Uri(server,"/api/v1/"+path));
         request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
         using var response=await Client.SendAsync(request,cancellation).ConfigureAwait(false);
-        if(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.ServiceUnavailable)return null;
-        response.EnsureSuccessStatusCode();
+        if(response.StatusCode==HttpStatusCode.NotFound || (response.StatusCode==HttpStatusCode.ServiceUnavailable && !reportUnavailable))return null;
+        // 규약 Error 본문(code/message/retry)을 일반 API와 같은 형식으로 전달한다.
+        if(!response.IsSuccessStatusCode)
+            throw await ApiConnection.CreateErrorAsync(response,$"카메라 요청 실패 (HTTP {(int)response.StatusCode})",cancellation).ConfigureAwait(false);
         if(response.Content.Headers.ContentType?.MediaType!="image/jpeg")throw new IOException("카메라 응답이 JPEG가 아닙니다.");
         return new(await response.Content.ReadAsByteArrayAsync(cancellation).ConfigureAwait(false),response.Headers.TryGetValues("X-Frame-Id",out var ids)?ids.First():response.Headers.TryGetValues("X-Captured-At",out var stamps)?stamps.First():null);
     }
