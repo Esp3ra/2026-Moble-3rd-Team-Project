@@ -37,9 +37,11 @@ public sealed record StockPageV1(List<StockV1> Items,string? NextCursor);
 public sealed record AccountPageV1(List<AdminAccount> Accounts,string? NextCursor);
 public sealed record TicketV1(string RequestId,string State,string PlantState);
 public sealed record QrTicketV1(Guid? RequestId,Guid? CycleId,string State,Guid? ReadId);
-public sealed record HistoryV1(string RecordId,string OrderId,string? CycleId,string? CommandId,string? InspectionId,DateTimeOffset RecordedAt,string Stage,string Kind,string Message)
+public sealed record HistoryErrorV1(string? Code, string? Message);
+public sealed record HistoryV1(string RecordId,string OrderId,string? CycleId,string? CommandId,string? InspectionId,DateTimeOffset RecordedAt,string Stage,string Kind,string Message,
+    HistoryErrorV1? Error = null,string? DeviceId = null,string? LastNormalStage = null,string? OperatorAction = null)
 {
-    public string Time=>RecordedAt.ToLocalTime().ToString("HH:mm:ss");
+    public string Time=>RecordedAt.ToLocalTime().ToString("MM-dd HH:mm:ss");
 }
 public sealed record HistoryPageV1(List<HistoryV1> Events,string? NextCursor);
 public sealed record InspectionV1(string OrderId,string InspectionId,string CycleId,string ExpectedPalletId,string Verdict,List<string> Reasons,int? DispatchStation,DateTimeOffset? CapturedAt,string? FrameId,string? ImageRef,string? ArchiveId=null,int? AttemptNumber=null,string? PreviousInspectionId=null,string? ReworkCommandId=null);
@@ -79,7 +81,8 @@ public sealed class FactoryApiClient
             StockPageV1 page=>page.Items is not null && page.Items.All(s=>s is not null && s.AvailableUnits>=0),
             AccountPageV1 page=>page.Accounts is not null && page.Accounts.All(AccountValid),
             AdminAccount account=>AccountValid(account),
-            HistoryPageV1 page=>page.Events is not null && page.Events.All(h=>h is not null && Guid.TryParse(h.RecordId,out _)),
+            HistoryPageV1 page=>page.Events is not null && page.Events.All(h=>h is not null &&
+                Guid.TryParse(h.RecordId,out _) && Guid.TryParse(h.OrderId,out _) && !string.IsNullOrWhiteSpace(h.Kind)),
             InspectionV1 inspection=>inspection.Reasons is not null && Guid.TryParse(inspection.InspectionId,out _),
             JsonElement element=>element.ValueKind==JsonValueKind.Object,
             _=>true

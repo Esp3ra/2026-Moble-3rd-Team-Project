@@ -16,7 +16,7 @@ namespace RobotFactory.Admin.ViewModels;
 
 public sealed record ConveyorStep(string Label,bool Active,bool Completed);
 
-public sealed class DashboardViewModel : INotifyPropertyChanged
+public sealed partial class DashboardViewModel : INotifyPropertyChanged
 {
     private readonly FactoryApiClient api;
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
@@ -174,7 +174,6 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     public string CycleInfo => Plant?.CycleId is {} cycle ? $"회차 {cycle}"
         : ShowingLastCompletion ? $"완료한 컨베이어 회차 {completedConveyorCycle}"
         : "회차 대기";
-    public string OrderCount => $"주문 {Orders.Count}건";
     public string PalletCount => $"팔레트 {Pallets.Count}개";
     public string Alert => !connected ? "서버 연결 끊김 · 마지막 수신 상태 표시 · 조작 차단" :
         Plant?.State=="RECOVERY_REQUIRED" ? "결과 미확인 · 상태와 실물을 대조한 후 현장 확인이 필요합니다." :
@@ -218,7 +217,7 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     private bool CanRetryQr => pendingQr is null && connected && !busy && Plant is {State:"RUNNING",Stage:"WAIT_FEED_QR",CycleId:not null};
     public bool CanReadQr => CanRetryQr && Plant?.FeedQr?.State=="UNREADABLE";
     public bool CanSaveQr => CanRetryQr && Plant?.FeedQr?.State=="SAVE_FAILED";
-    public bool CanLoadMore => connected && !busy && nextCursor is not null && pageCount<20;
+    public bool CanLoadMore => connected && !busy && !refreshing && nextCursor is not null && pageCount < MaxOrderPages;
     public bool CanAdminister => connected && !busy && IsSuperAdmin;
     public string StockKey {get;set;}="ARM_1";
     public string AddedUnits {get;set;}="1";
@@ -227,24 +226,25 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     public string NewRole {get;set;}="ADMIN";
     public string RoleToSet {get;set;}="ADMIN";
     public AdminAccount? SelectedAccount {get;set;}
-    private HistoryV1? selectedHistory;
-    public HistoryV1? SelectedHistory
-    {
-        get=>selectedHistory;
-        set {selectedHistory=value;if(value?.CommandId is {} command){ReconcileCommandId=command;Notify(nameof(ReconcileCommandId));}Notify();}
-    }
-    public string ReconcileCommandId {get;set;}="";
-    public string ReconcileObservation {get;set;}="UNRESOLVED";
-    public string ReconcileReason {get;set;}="";
-    public IReadOnlyList<string> Observations {get;}=["UNRESOLVED","COMPLETED","NOT_EXECUTED"];
-    public bool CanReconcile=>connected && !busy && Plant?.State=="RECOVERY_REQUIRED";
     public bool CanViewImage=>connected && Inspection?.ImageRef is not null;
     public bool CanDeleteImage=>connected && !busy && IsSuperAdmin && Inspection?.ArchiveId is not null && selected?.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED";
     public IReadOnlyList<string> Roles {get;}=["ADMIN","SUPER_ADMIN"];
     public AdminOrderV1? SelectedOrder
     {
         get=>selected;
-        set {if(selected?.OrderId!=value?.OrderId){History.Clear();Inspection=null;}selected=value;Notify();NotifyAll();}
+        set
+        {
+            if (publishingOrders) return;
+            var changed = selected?.OrderId != value?.OrderId;
+            selected = value;
+            if (changed)
+            {
+                ResetOrderHistory();
+                Inspection = null;
+            }
+            Notify();
+            NotifyAll();
+        }
     }
     public DashboardViewModel(FactoryApiClient? client=null)
     {
@@ -270,7 +270,8 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     }
     public void ClearSession()
     {
-        Stop();AdminToken="";Orders.Clear();Pallets.Clear();Stock.Clear();History.Clear();Accounts.Clear();SelectedOrder=null;
+        Stop();AdminToken="";Pallets.Clear();Stock.Clear();Accounts.Clear();
+        ClearOrderHistorySession();
         Cam1=Cam2=Cam3=Cam4=null;Plant=null;requestIds.Clear();NotifyAll();
     }
     private static void Replace<T>(ObservableCollection<T> target,IEnumerable<T> values)
@@ -282,6 +283,7 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     {
         Plant=plant;
         plantFresh=true;
+        RetireReconcileAttempt();
         if(plant.CycleId is {} cycle)
             completedConveyorCycle=plant.Stage is "RETURNING" or "CLOSED" ? cycle : null;
     }
@@ -293,7 +295,7 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
         await Task.WhenAll(RefreshSnapshotsAsync(),CheckQrRetryAsync(cancellation));
     }
 
-    private async Task RefreshSnapshotsAsync()
+    private async Task RefreshSnapshotsAsync(int? requestedOrderPages = null)
     {
         if(refreshing || polling is null)return;
         var cancellation=polling.Token;refreshing=true;
@@ -321,14 +323,18 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
                 return await Receive("주문",async()=>
                 {
                     var orders=new List<AdminOrderV1>();string? cursor=null;
-                    for(int i=0;i<pageCount;i++)
+                    var pages = requestedOrderPages ?? pageCount;
+                    for (var i = 0; i < pages; i++)
                     {
                         var page=await api.RequestAsync<OrderPageV1>(server,AdminToken,"orders?limit=50"+(cursor is null ? "":"&cursor="+Uri.EscapeDataString(cursor)),null,cancellation);
                         orders.AddRange(page.Orders);cursor=page.NextCursor;if(cursor is null)break;
                     }
-                    CheckSession();var selectedId=selected?.OrderId;
-                    Replace(Orders,orders);nextCursor=cursor;
-                    SelectedOrder=Orders.FirstOrDefault(item=>item.OrderId==selectedId) ?? Orders.FirstOrDefault();
+                    CheckSession();
+                    loadedOrders = orders.DistinctBy(order => order.OrderId).ToArray();
+                    nextCursor = cursor;
+                    pageCount = pages;
+                    PublishOrders(selectFirst: !ordersLoaded);
+                    ordersLoaded |= loadedOrders.Count > 0;
                 });
             }
             // Each response updates its own list even when another endpoint fails.
@@ -349,7 +355,9 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
                 ActionStatus=$"공정 요청 {ticket.State} · {ticket.PlantState}";
                 if(ticket.State is "COMPLETED" or "FAILED" or "STOPPED")ticketId=null;
             }
-            if(selected is not null && ++ticks%2==0)await Receive("주문 이력",()=>LoadHistoryAsync(server,cancellation));
+            ticks++;
+            if (selected is not null && (ticks % 2 == 0 || !historyLoaded || historyCursorInvalid))
+                await Receive("주문 이력", () => LoadHistoryAsync(server, cancellation));
             if(IsSuperAdmin && ticks%5==0)
             {
                 await Receive("계정",async()=>{var page=await api.RequestAsync<AccountPageV1>(server,AdminToken,"accounts?limit=100",null,cancellation);CheckSession();Replace(Accounts,page.Accounts);});
@@ -366,9 +374,8 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
     private async Task LoadHistoryAsync(Uri server,CancellationToken cancellation)
     {
         var id=selected!.OrderId;
-        var page=await api.RequestAsync<HistoryPageV1>(server,AdminToken,$"orders/{id}/history?limit=50",null,cancellation);
-        cancellation.ThrowIfCancellationRequested();if(selected?.OrderId!=id)return;
-        Replace(History,page.Events);
+        var page = await ReadLatestHistoryAsync(server, id, cancellation);
+        if (page is null) return;
         var inspection=page.Events.FirstOrDefault(item=>item.InspectionId is not null);
         if(inspection?.InspectionId is string inspectionId)
         {
@@ -520,7 +527,8 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
         }
         finally{retry.InFlight=false;NotifyAll();}
     }
-    public async Task LoadMoreAsync(){if(!CanLoadMore)return;pageCount++;await RefreshAsync();}
+    public Task LoadMoreAsync() =>
+        CanLoadMore ? RefreshSnapshotsAsync(pageCount + 1) : Task.CompletedTask;
     public Task RestockAsync()
     {
         if(!int.TryParse(AddedUnits,out var count) || count<1){ActionStatus="입고 수량은 양의 정수입니다.";NotifyAll();return Task.CompletedTask;}
@@ -531,11 +539,6 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
         await api.RequestAsync<AdminAccount>(new Uri(ServerAddress),AdminToken,"accounts",new{request_id=id,login_id=NewLoginId,display_name=NewDisplayName,role=NewRole,initial_password=password},ct);ActionStatus="계정을 생성했습니다.";
     });
     public Task ChangeRoleAsync()=>SelectedAccount is { } account ? ActAsync("role:"+account.AccountId+RoleToSet,async(id,ct)=>{await api.RequestAsync<AdminAccount>(new Uri(ServerAddress),AdminToken,$"accounts/{account.AccountId}/role",new{request_id=id,role=RoleToSet},ct,HttpMethod.Patch);ActionStatus="권한 변경·기존 세션 철회 완료";}):Task.CompletedTask;
-    public Task ReconcileAsync()=>ActAsync("reconcile:"+ReconcileCommandId+ReconcileObservation+ReconcileReason,async(id,ct)=>
-    {
-        var result=await api.RequestAsync<JsonElement>(new Uri(ServerAddress),AdminToken,$"commands/{ReconcileCommandId}/reconcile",new{request_id=id,observation=ReconcileObservation,reason=ReconcileReason},ct);
-        ActionStatus=result.GetProperty("requires_review").GetBoolean()?"현장 확인 기록 완료 · 장비 증거 대조가 더 필요합니다.":"현장 대조 완료 · 전체 장비 정지 확인 후 해제할 수 있습니다.";
-    });
     public async Task<ImageSource?> InspectionImageAsync()
     {
         if(!CanViewImage || polling is null || Inspection is null)return null;
@@ -554,7 +557,10 @@ public sealed class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(StartUnavailableReason));
         foreach(var name in new[]{nameof(AssemblyCameraTitle),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
         foreach(var name in new[]{nameof(Plant),nameof(Summary),nameof(CycleInfo),nameof(EnvironmentLabel),nameof(ConnectionStatus),nameof(ActionStatus),nameof(Alert),nameof(Inspection),nameof(InspectionSummary),nameof(QrSummary),nameof(CanAccept),nameof(CanCancel),nameof(CanStart),nameof(CanPause),nameof(CanResume),nameof(CanReadQr),nameof(CanSaveQr),nameof(CanLoadMore),nameof(CanAdminister),nameof(OrderCount),nameof(PalletCount)})Notify(name);
-        Notify(nameof(CanReconcile));Notify(nameof(CanViewImage));Notify(nameof(CanDeleteImage));
+        Notify(nameof(OrderPagingStatus));
+        Notify(nameof(CanLoadMoreHistory));
+        NotifyReconcile();
+        Notify(nameof(CanViewImage));Notify(nameof(CanDeleteImage));
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Notify([CallerMemberName]string? name=null)=>PropertyChanged?.Invoke(this,new(name));
