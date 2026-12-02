@@ -33,3 +33,11 @@ jobs:
       - run: arduino-cli core update-index
       - run: arduino-cli core install arduino:avr@1.8.8
       - run: python -B scripts/check_uno_firmware.py
+
+  line-firmware-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify LINE watchdog against the live UNO sketch
+        run: python3 -B firmware/tests/run_pallet_transfer_test.py

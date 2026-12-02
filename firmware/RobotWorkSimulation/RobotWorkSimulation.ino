@@ -56,6 +56,9 @@ void failActive(Detail detail){
   stopOutputs();faulted=true;paused=false;phase=IDLE;
   if(active>=0){int8_t old=active;active=-1;setReply(old,FAIL,detail);}else error(detailText(detail));
 }
+void checkHeartbeatTimeout(){
+  if(sid&&profileReady()&&!faulted&&millis()-lastHeartbeat>HEARTBEAT_LIMIT_MS){failActive(WATCHDOG);}
+}
 bool number(const char* s,uint32_t& value){
   if(!s||!*s)return false;value=0;
   for(;*s;s++){if(*s<'0'||*s>'9')return false;uint8_t n=*s-'0';if(value>(UINT32_MAX-n)/10UL)return false;value=value*10+n;}return true;
@@ -112,6 +115,8 @@ void accept(uint32_t cyc,uint32_t seq,Op op){
   active=slot;phaseAt=millis();stopOutputs();applyPhase();setReply(slot,ACK,OK);setReply(slot,RUN,OK);
 }
 void command(char* text){
+  // Buffered serial lines cannot renew an expired session or start motion.
+  checkHeartbeatTimeout();
   char* tokens[7];uint8_t count=0;char* save=nullptr;
   for(char* t=strtok_r(text," ",&save);t;t=strtok_r(nullptr," ",&save)){if(count==7){error(F("FORMAT"));return;}tokens[count++]=t;}
   uint32_t session=0,cyc=0,seq=0;
@@ -172,6 +177,6 @@ void loop(){
     }else if(ch<32||ch>126||seenCR){discard=true;}else if(used<63&&!discard)input[used++]=ch;else discard=true;
   }
   sensorUpdate(ir1);sensorUpdate(ir2);
-  if(sid&&profileReady()&&!faulted&&millis()-lastHeartbeat>HEARTBEAT_LIMIT_MS){failActive(WATCHDOG);}
+  checkHeartbeatTimeout();
   serviceMotion();
 }
