@@ -281,8 +281,11 @@ static partial class Program
             Check(wire.LastAction=="START","plant action reached server before reply dropped");
             Check(view.ActionStatus.StartsWith("요청 응답 유실"),"lost reply shows re-check notice instead of raw error");
             wire.DropPlantPostReply=false;
+            // 공정 조회만 성공하고 주문 조회는 실패해도 요청 ID로 결과를 조회한다.
+            wire.Fail="orders";
             await view.RefreshAsync();
-            Check(view.ActionStatus.Contains("COMPLETED"),"lost plant action reply recovers automatically via ticket polling");
+            Check(view.ActionStatus.Contains("COMPLETED"),"lost plant action reply recovers via ticket polling while only plant snapshot is fresh");
+            wire.Fail="";
         }
         finally{view.Stop();}
     }

@@ -356,7 +356,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             if(failures.Count==0)lastConnectedTime=DateTime.Now.ToString("HH:mm:ss");
             var lastStamp=lastConnectedTime is not null ? $" (마지막 갱신 {lastConnectedTime})" : "";
             ConnectionStatus=failures.Count==0 ? $"서버·DB 연결 · {lastConnectedTime} 갱신" : $"일부 조회 실패 · 마지막 수신 상태 유지{lastStamp} · "+string.Join(" / ",failures);
-            if(connected && ticketId is not null)
+            if(plantFresh && ticketId is not null)
             {
                 try
                 {
