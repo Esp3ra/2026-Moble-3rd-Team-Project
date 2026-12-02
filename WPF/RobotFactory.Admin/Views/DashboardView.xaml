@@ -13,7 +13,7 @@
       <Grid Margin="4,0,8,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
        <TextBlock Text="{Binding DeviceId}" FontWeight="SemiBold" FontSize="14" Margin="0,0,8,0"/>
-       <TextBlock Grid.Column="1" FontSize="13"><Run Text="{Binding DisplayState,Mode=OneWay}"/><Run Text="{Binding DisplayOnline,Mode=OneWay}"/></TextBlock>
+       <TextBlock Grid.Column="1" FontSize="13"><Run Text="{Binding DisplayState,Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding DisplayMode,Mode=OneWay}"/><Run Text="{Binding DisplayOnline,Mode=OneWay}"/></TextBlock>
       </Grid>
      </DataTemplate></ItemsControl.ItemTemplate>
     </ItemsControl>
@@ -62,17 +62,17 @@
      </DockPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,0,5"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="{Binding AssemblyCameraTitle}" FontWeight="SemiBold"/>
-      <Grid Background="#E7EDF3"><TextBlock Text="카메라 연결 대기" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam2Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding Cam2}" Stretch="Uniform"/></Grid>
      </DockPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,5,0"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="{Binding InspectionCameraTitle}" FontWeight="SemiBold"/>
-      <Grid Background="#E7EDF3"><TextBlock Text="카메라 연결 대기" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam3Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding Cam3}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image></Grid>
      </DockPanel></Border>
      <Border Style="{StaticResource Card}"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="CAM 04 · 전체 관제" FontWeight="SemiBold"/>
-      <Grid Background="#E7EDF3"><TextBlock Text="카메라 연결 대기" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam4Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding Cam4}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image></Grid>
      </DockPanel></Border>
     </UniformGrid>

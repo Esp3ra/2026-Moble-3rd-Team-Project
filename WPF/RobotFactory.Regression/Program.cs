@@ -19,7 +19,7 @@ static partial class Program
         var exit=0;
         dispatcher.BeginInvoke(async()=>
         {
-            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress and order history passed (mock HTTP, no hardware).");}
+            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress, order history and resilience passed (mock HTTP, no hardware).");}
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
             finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
         });
@@ -250,10 +250,46 @@ static partial class Program
         }
         finally{view.Stop();}
     }
+    static async Task RunResilience()
+    {
+        using var wire=new MockServer{VideoReady=true,FailCamera="cameras/CAM2/frame"};
+        using var http=new HttpClient(wire);
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        try
+        {
+            await view.StartAsync();
+            // 1. 설비 Mode 표시 확인
+            Check(view.HeaderDevices.Any(d=>d.DeviceId=="LINE" && d.DisplayMode=="자동"),"device mode must display Korean label");
+            // 2. 카메라 1대(CAM2) 오류 시 다른 카메라(CAM1, CAM3, CAM4) 정상 유지
+            await Until(()=>view.Cam1 is not null && view.Cam3 is not null && view.Cam4 is not null);
+            Check(view.Cam2 is null && view.Cam2Status.StartsWith("수신 오류"),"failed camera shows isolated error without turning off other cameras");
+            Check(view.Cam3 is not null && view.Cam4 is not null,"healthy cameras stay active when one camera fails");
+            Check(view.Cam2Status.Contains("camera error [INTERNAL_ERROR] · NONE"),"camera error shows contract code/message/retry");
+            // 2-1. 준비된 카메라의 503(DEVICE_UNAVAILABLE)은 대기가 아닌 규약 오류로 표시
+            wire.FailCamera="cameras/CAM3/frame";wire.FailCameraStatus=HttpStatusCode.ServiceUnavailable;
+            await Until(()=>view.Cam3 is null && view.Cam2 is not null);
+            Check(view.Cam3Status.Contains("카메라 영상을 수신하지 못했습니다. [DEVICE_UNAVAILABLE] · QUERY_FIRST"),"ready camera 503 shows contract message instead of waiting");
+            Check(view.Cam2Status=="","recovered camera clears its error status");
+            wire.FailCamera="";wire.FailCameraStatus=HttpStatusCode.InternalServerError;
+            // 3. 통신 끊김 시 마지막 갱신 시각 보존
+            wire.Fail="orders";await view.RefreshAsync();
+            Check(view.ConnectionStatus.Contains("마지막 갱신"),"partial failure preserves last connected timestamp");
+            wire.Fail="";await view.RefreshAsync();
+            // 4. 공정 요청 응답 유실 시 다음 주기 자동 복구
+            wire.DropPlantPostReply=true;
+            await view.PlantActionAsync("START");
+            Check(wire.LastAction=="START","plant action reached server before reply dropped");
+            Check(view.ActionStatus.StartsWith("요청 응답 유실"),"lost reply shows re-check notice instead of raw error");
+            wire.DropPlantPostReply=false;
+            await view.RefreshAsync();
+            Check(view.ActionStatus.Contains("COMPLETED"),"lost plant action reply recovers automatically via ticket polling");
+        }
+        finally{view.Stop();}
+    }
 }
 sealed class MockServer:HttpMessageHandler
 {
-    public string Company="old",Fail="",Stage="READY",State="READY";
+    public string Company="old",Fail="",FailCamera="",Stage="READY",State="READY";
     public int Units=8,Posts,Revision,RoiWrites;
     public string QrState="READ";
     public double[] Roi=[0,0,1,1];
@@ -261,8 +297,9 @@ sealed class MockServer:HttpMessageHandler
     public bool VideoReady;
     public bool AgvAccepted;
     public bool StandardCameraOnly,MissingRoiStatus;
-    public bool DropQrPostReply;
+    public bool DropQrPostReply,DropPlantPostReply;
     public HttpStatusCode QrGetStatus=HttpStatusCode.OK;
+    public HttpStatusCode FailCameraStatus=HttpStatusCode.InternalServerError;
     public List<Guid> QrPosts=[];
     public int QrGets;
     public Guid QrTicketRead;
@@ -284,6 +321,13 @@ sealed class MockServer:HttpMessageHandler
         }
         object data;var status=HttpStatusCode.OK;
         if(path==Fail){status=Unauthorized?HttpStatusCode.Unauthorized:HttpStatusCode.ServiceUnavailable;data=new{code="DEVICE_UNAVAILABLE",message="mock failure",retry="QUERY_FIRST",trace_id=Guid.NewGuid()};}
+        else if(path==FailCamera)
+        {
+            status=FailCameraStatus;
+            data=status==HttpStatusCode.ServiceUnavailable
+                ? new{code="DEVICE_UNAVAILABLE",message="카메라 영상을 수신하지 못했습니다.",retry="QUERY_FIRST",trace_id=Guid.NewGuid()}
+                : new{code="INTERNAL_ERROR",message="camera error",retry="NONE",trace_id=Guid.NewGuid()};
+        }
         else if(path.Contains("/qr-retry"))
         {
             var parts=path.Split('/');
@@ -334,6 +378,7 @@ sealed class MockServer:HttpMessageHandler
             {
                 using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
                 LastAction=body.RootElement.GetProperty("action").GetString();
+                if(DropPlantPostReply)throw new HttpRequestException("Response lost after plant POST");
                 data=new{request_id=body.RootElement.GetProperty("request_id").GetString(),state="ACCEPTED",plant_state=State};
                 status=HttpStatusCode.Accepted;
             }
@@ -343,7 +388,7 @@ sealed class MockServer:HttpMessageHandler
         {
             "orders"=>new{orders=new[]{new{order_id="00000000-0000-4000-8000-000000000001",spec=new{target_head_id="H1",target_arm_l_id="L1",target_arm_r_id="R1"},company=Company,phone="test",address="test",target_station=3,cycle_id=HistoricalOrderCycle,pallet_id=HistoricalOrderCycle is null ? null : "PALLET-08",factory_status=HistoricalOrderCycle is null ? "PENDING" : "COMPLETED",created_at=DateTimeOffset.UtcNow,updated_at=DateTimeOffset.UtcNow}},next_cursor=(string?)null},
             "plant"=>new{state=State,stage=Stage,cycle_id=CycleId,feed_qr=FeedState is null ? null : new{read_id=Guid.Empty,attempt=3,state=FeedState},
-                devices=AgvAccepted ? new object[]{new{device_id="LINE",state="IDLE",online=true},new{device_id="AGV",state="BUSY",online=true,cycle_id=CycleId,active_command_id=Guid.Empty}} : new object[]{new{device_id="LINE",state="IDLE",online=true}},
+                devices=AgvAccepted ? new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true},new{device_id="AGV",mode="AUTO",state="BUSY",online=true,cycle_id=CycleId,active_command_id=Guid.Empty}} : new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true}},
                 camera_ready=new{cam1=VideoReady,cam2=VideoReady,cam3=VideoReady,cam4=VideoReady},updated_at=DateTimeOffset.UtcNow},
             "pallets"=>new{pallets=new[]{new{pallet_id="PALLET-01",cycle_id=PalletCycle,stage=Stage,updated_at=DateTimeOffset.UtcNow}},next_cursor=(string?)null},
             "stock"=>new{items=new[]{new{stock_key="ARM_1",available_units=Units}},next_cursor=(string?)null},

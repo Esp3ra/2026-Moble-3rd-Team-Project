@@ -30,7 +30,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     private CancellationTokenSource? polling;
     private bool refreshing,framesRefreshing,busy,connected,plantFresh;
     private int pageCount=1,ticks;
-    private string? nextCursor,ticketId;
+    private string? nextCursor,ticketId,lastConnectedTime;
     private sealed class QrRetry(Guid requestId,Guid cycleId,Guid previousReadId,string action)
     {
         public Guid RequestId {get;}=requestId;
@@ -71,6 +71,10 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public ImageSource? Cam2 {get;private set;}
     public ImageSource? Cam3 {get;private set;}
     public ImageSource? Cam4 {get;private set;}
+    public string Cam1Status {get;private set;}="카메라 연결 대기";
+    public string Cam2Status {get;private set;}="카메라 연결 대기";
+    public string Cam3Status {get;private set;}="카메라 연결 대기";
+    public string Cam4Status {get;private set;}="카메라 연결 대기";
     public bool CameraTabVisible {get;set;}=true;
     public string ConnectionStatus {get;private set;}="로그인 후 연결합니다.";
     public string ActionStatus {get=>qrActionStatus is null ? actionStatus : $"{actionStatus}\n{qrActionStatus}";private set=>actionStatus=value;}
@@ -272,7 +276,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         Stop();AdminToken="";Pallets.Clear();Stock.Clear();Accounts.Clear();
         ClearOrderHistorySession();
-        Cam1=Cam2=Cam3=Cam4=null;Plant=null;requestIds.Clear();NotifyAll();
+        Cam1=Cam2=Cam3=Cam4=null;Cam1Status=Cam2Status=Cam3Status=Cam4Status="카메라 연결 대기";
+        Plant=null;ticketId=null;lastConnectedTime=null;requestIds.Clear();NotifyAll();
     }
     private static void Replace<T>(ObservableCollection<T> target,IEnumerable<T> values)
     {
@@ -348,12 +353,36 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             cancellation.ThrowIfCancellationRequested();
             if(unauthorized)return;
             connected=results.All(ok=>ok);plantFresh=results[1];
-            ConnectionStatus=failures.Count==0 ? $"서버·DB 연결 · {DateTime.Now:HH:mm:ss} 갱신" : "일부 조회 실패 · 마지막 수신 상태 유지 · "+string.Join(" / ",failures);
+            if(failures.Count==0)lastConnectedTime=DateTime.Now.ToString("HH:mm:ss");
+            var lastStamp=lastConnectedTime is not null ? $" (마지막 갱신 {lastConnectedTime})" : "";
+            ConnectionStatus=failures.Count==0 ? $"서버·DB 연결 · {lastConnectedTime} 갱신" : $"일부 조회 실패 · 마지막 수신 상태 유지{lastStamp} · "+string.Join(" / ",failures);
             if(connected && ticketId is not null)
             {
-                var ticket=await api.RequestAsync<TicketV1>(server,AdminToken,"plant/actions/"+ticketId,null,cancellation);
-                ActionStatus=$"공정 요청 {ticket.State} · {ticket.PlantState}";
-                if(ticket.State is "COMPLETED" or "FAILED" or "STOPPED")ticketId=null;
+                try
+                {
+                    var ticket=await api.RequestAsync<TicketV1>(server,AdminToken,"plant/actions/"+ticketId,null,cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    ActionStatus=$"공정 요청 {ticket.State} · {ticket.PlantState}";
+                    if(ticket.State is "COMPLETED" or "FAILED" or "STOPPED")
+                    {
+                        foreach(var key in requestIds.Where(pair=>pair.Value.ToString("D")==ticketId).Select(pair=>pair.Key).ToArray())requestIds.Remove(key);
+                        ticketId=null;
+                    }
+                }
+                catch(OperationCanceledException)when(cancellation.IsCancellationRequested){throw;}
+                catch(HttpRequestException error)when(error.StatusCode==HttpStatusCode.Unauthorized)
+                {
+                    unauthorized=true;connected=plantFresh=false;SessionExpired?.Invoke();return;
+                }
+                catch(HttpRequestException error)when(error.StatusCode==HttpStatusCode.NotFound)
+                {
+                    ticketId=null;
+                    ActionStatus="공정 요청 미접수 · 필요 시 다시 요청하세요.";
+                }
+                catch(Exception error)when(error is HttpRequestException or JsonException or IOException or OperationCanceledException)
+                {
+                    ActionStatus=$"공정 요청 상태 확인 지연 · 다음 주기 재확인 ({error.Message})";
+                }
             }
             ticks++;
             if (selected is not null && (ticks % 2 == 0 || !historyLoaded || historyCursorInvalid))
@@ -366,7 +395,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         catch(OperationCanceledException) when(cancellation.IsCancellationRequested){}
         catch(Exception error) when(error is HttpRequestException or JsonException or IOException or OperationCanceledException)
         {
-            connected=false;ConnectionStatus="연결 끊김 · "+error.Message;
+            connected=false;
+            var lastStamp=lastConnectedTime is not null ? $" · 마지막 갱신 {lastConnectedTime}" : "";
+            ConnectionStatus=$"연결 끊김{lastStamp} · "+error.Message;
             if(error is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})SessionExpired?.Invoke();
         }
         finally {refreshing=false;NotifyAll();}
@@ -405,37 +436,72 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         {
             var server=new Uri(ServerAddress);
             var cameras=new[]{"cam1","cam2","cam3","cam4"};
-            var frames=await Task.WhenAll(cameras.Select(camera=>
-                (camera=="cam4" || CameraTabVisible) && Plant?.CameraReady.GetValueOrDefault(camera)==true
-                    ? api.LiveFrameAsync(server,AdminToken,camera,cancellation) : Task.FromResult<CameraFrameV1?>(null)));
-            cancellation.ThrowIfCancellationRequested();
-            var changed=frames.Select((frame,index)=>frame is not null && (frame.CapturedAt is null || !frameStamps.TryGetValue(cameras[index],out var old) || old!=frame.CapturedAt)).ToArray();
-            frameAdvanced=changed.Any(value=>value);
-            var decoded=await Task.Run(()=>frames.Select((frame,index)=>changed[index]?Decode(frame!.Bytes):null).ToArray(),cancellation);
-            cancellation.ThrowIfCancellationRequested();
+            bool unauthorized=false;
+
             static ImageSource? Decode(byte[] bytes)
             {
                 using var stream=new MemoryStream(bytes);var bitmap=new BitmapImage();
                 bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.StreamSource=stream;bitmap.EndInit();bitmap.Freeze();return bitmap;
             }
-            if(changed[0]){Cam1=decoded[0];qrFrameCount++;Notify(nameof(Cam1));}else if(frames[0] is null && Cam1 is not null){Cam1=null;Notify(nameof(Cam1));}
-            if(changed[1]){Cam2=decoded[1];Notify(nameof(Cam2));}else if(frames[1] is null && Cam2 is not null){Cam2=null;Notify(nameof(Cam2));}
-            if(changed[2]){Cam3=decoded[2];Notify(nameof(Cam3));}else if(frames[2] is null && Cam3 is not null){Cam3=null;Notify(nameof(Cam3));}
-            if(changed[3]){Cam4=decoded[3];Notify(nameof(Cam4));}else if(frames[3] is null && Cam4 is not null){Cam4=null;Notify(nameof(Cam4));}
-            for(var i=0;i<frames.Length;i++)
+
+            async Task<(CameraFrameV1? Frame,ImageSource? Image,bool Changed,string Status)> FetchCameraAsync(string camera)
             {
-                if(frames[i] is null)frameStamps.Remove(cameras[i]);
-                else if(changed[i])frameStamps[cameras[i]]=frames[i]!.CapturedAt;
+                var active=(camera=="cam4" || CameraTabVisible) && Plant?.CameraReady.GetValueOrDefault(camera)==true;
+                if(!active)return (null,null,false,"카메라 연결 대기");
+                try
+                {
+                    var frame=await api.LiveFrameAsync(server,AdminToken,camera,cancellation,reportUnavailable:true);
+                    cancellation.ThrowIfCancellationRequested();
+                    if(frame is null)return (null,null,false,"카메라 연결 대기");
+                    var changed=frame.CapturedAt is null || !frameStamps.TryGetValue(camera,out var old) || old!=frame.CapturedAt;
+                    var image=changed ? await Task.Run(()=>Decode(frame.Bytes),cancellation) : null;
+                    return (frame,image,changed,"");
+                }
+                catch(OperationCanceledException)when(cancellation.IsCancellationRequested){throw;}
+                catch(HttpRequestException error)when(error.StatusCode==HttpStatusCode.Unauthorized)
+                {
+                    unauthorized=true;
+                    return (null,null,false,"인증 만료");
+                }
+                catch(Exception error)when(error is HttpRequestException or IOException or JsonException or OperationCanceledException or NotSupportedException or FormatException or COMException)
+                {
+                    return (null,null,false,"수신 오류 · "+error.Message);
+                }
             }
+
+            var results=await Task.WhenAll(cameras.Select(FetchCameraAsync));
+            cancellation.ThrowIfCancellationRequested();
+            if(unauthorized){SessionExpired?.Invoke();return;}
+
+            frameAdvanced=results.Any(item=>item.Changed);
+
+            void ApplyCamera(int index,string propName,string statusPropName,Action<ImageSource?> setImg,Func<ImageSource?> getImg,Action<string> setStatus)
+            {
+                var item=results[index];
+                setStatus(item.Status);
+                Notify(statusPropName);
+                if(item.Changed)
+                {
+                    setImg(item.Image);
+                    if(index==0)qrFrameCount++;
+                    Notify(propName);
+                    frameStamps[cameras[index]]=item.Frame!.CapturedAt ?? "";
+                }
+                else if(item.Frame is null)
+                {
+                    frameStamps.Remove(cameras[index]);
+                    if(getImg() is not null){setImg(null);Notify(propName);}
+                }
+            }
+
+            ApplyCamera(0,nameof(Cam1),nameof(Cam1Status),v=>Cam1=v,()=>Cam1,s=>Cam1Status=s);
+            ApplyCamera(1,nameof(Cam2),nameof(Cam2Status),v=>Cam2=v,()=>Cam2,s=>Cam2Status=s);
+            ApplyCamera(2,nameof(Cam3),nameof(Cam3Status),v=>Cam3=v,()=>Cam3,s=>Cam3Status=s);
+            ApplyCamera(3,nameof(Cam4),nameof(Cam4Status),v=>Cam4=v,()=>Cam4,s=>Cam4Status=s);
+
             if(frameClock.Elapsed.TotalSeconds>=1){qrDisplayFps=qrFrameCount/frameClock.Elapsed.TotalSeconds;qrFrameCount=0;frameClock.Restart();Notify(nameof(QrCameraTitle));}
         }
         catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
-        catch(Exception error)when(error is HttpRequestException or IOException or JsonException or OperationCanceledException or NotSupportedException or FormatException or COMException)
-        {
-            Cam1=Cam2=Cam3=Cam4=null;
-            frameStamps.Clear();foreach(var name in new[]{nameof(Cam1),nameof(Cam2),nameof(Cam3),nameof(Cam4)})Notify(name);
-            if(error is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})SessionExpired?.Invoke();
-        }
         finally{framesRefreshing=false;}
     }
     private async Task ActAsync(string key,Func<Guid,CancellationToken,Task> action,bool plantOnly=false)
@@ -460,9 +526,23 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         if(!permitted)return Task.CompletedTask;
         return ActAsync("plant:"+action,async(id,ct)=>
         {
-            var ticket=await api.RequestAsync<TicketV1>(new Uri(ServerAddress),AdminToken,"plant/actions",new{request_id=id,action},ct);
-            ticketId=ticket.RequestId;
-            ActionStatus=$"요청 접수 {ticket.State} · 완료 대기";
+            try
+            {
+                var ticket=await api.RequestAsync<TicketV1>(new Uri(ServerAddress),AdminToken,"plant/actions",new{request_id=id,action},ct);
+                ticketId=ticket.RequestId;
+                ActionStatus=$"요청 접수 {ticket.State} · 완료 대기";
+            }
+            catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
+            catch(HttpRequestException error)when(error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
+            {
+                throw;
+            }
+            catch(Exception error)when(!ct.IsCancellationRequested)
+            {
+                // 접수 여부 불명: 같은 request_id를 유지하고(ActAsync가 키를 지우지 않도록 예외 유지) 다음 주기에 결과를 조회한다.
+                ticketId=id.ToString("D");
+                throw new HttpRequestException($"요청 응답 유실 · 다음 주기에서 처리 상태 재확인 중 ({error.Message})",error);
+            }
         },plantOnly:action=="PAUSE");
     }
     public async Task RetryQrAsync(string action)
@@ -555,7 +635,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
         Notify(nameof(StartUnavailableReason));
-        foreach(var name in new[]{nameof(AssemblyCameraTitle),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
+        foreach(var name in new[]{nameof(Cam1Status),nameof(Cam2Status),nameof(Cam3Status),nameof(Cam4Status),nameof(AssemblyCameraTitle),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
         foreach(var name in new[]{nameof(Plant),nameof(Summary),nameof(CycleInfo),nameof(EnvironmentLabel),nameof(ConnectionStatus),nameof(ActionStatus),nameof(Alert),nameof(Inspection),nameof(InspectionSummary),nameof(QrSummary),nameof(CanAccept),nameof(CanCancel),nameof(CanStart),nameof(CanPause),nameof(CanResume),nameof(CanReadQr),nameof(CanSaveQr),nameof(CanLoadMore),nameof(CanAdminister),nameof(OrderCount),nameof(PalletCount)})Notify(name);
         Notify(nameof(OrderPagingStatus));
         Notify(nameof(CanLoadMoreHistory));
