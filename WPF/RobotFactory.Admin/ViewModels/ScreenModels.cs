@@ -88,7 +88,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         session = authenticated;
         server = address;
         dashboard = new DashboardViewModel { ServerAddress = address.ToString(), AdminToken = authenticated.Token,
-            IsSuperAdmin = authenticated.Account.Role == "SUPER_ADMIN", IsConveyorTrial = login.LoggedInForTrial };
+            SessionAccountId = authenticated.Account.AccountId, IsSuperAdmin = authenticated.Account.Role == "SUPER_ADMIN", IsConveyorTrial = login.LoggedInForTrial };
         dashboard.SessionExpired += () => EndSession("로그인이 해제되었거나 권한이 변경되었습니다. 다시 로그인하세요.");
         CurrentView = dashboard;
         NotifySession();

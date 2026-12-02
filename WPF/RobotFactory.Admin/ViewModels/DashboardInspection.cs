@@ -1,0 +1,257 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows.Media.Imaging;
+using RobotFactory.Admin.Services;
+
+namespace RobotFactory.Admin.ViewModels;
+
+public sealed record InspectionSelection(Guid OrderId, Guid CycleId, Guid InspectionId)
+{
+    public bool Matches(InspectionV1 result) =>
+        Guid.TryParse(result.OrderId, out var order) && order == OrderId &&
+        Guid.TryParse(result.CycleId, out var cycle) && cycle == CycleId &&
+        Guid.TryParse(result.InspectionId, out var inspection) && inspection == InspectionId;
+}
+
+public sealed record InspectionChoice(InspectionSelection Target, DateTimeOffset RecordedAt, string Message)
+{
+    public string Label => $"{RecordedAt.ToLocalTime():MM-dd HH:mm:ss} · {Message}";
+}
+
+public sealed record InspectionArchiveTarget(InspectionSelection Inspection, Guid ArchiveId);
+public sealed record ArchivedInspectionPhoto(BitmapSource Image, string Details);
+
+public sealed partial class DashboardViewModel
+{
+    private InspectionSelection? inspectionTarget;
+    private InspectionV1? liveInspection;
+    private long inspectionRevision, inspectionRead, photoRead;
+    private bool publishingInspectionChoices, pinnedInspection;
+    private string inspectionStatus = "검사 결과 대기";
+    private string? photoStatus;
+    public ObservableCollection<InspectionChoice> InspectionChoices { get; } = [];
+
+    public InspectionChoice? SelectedInspectionChoice
+    {
+        get => InspectionChoices.FirstOrDefault(choice => choice.Target == inspectionTarget);
+        set
+        {
+            if (publishingInspectionChoices || value is null || value.Target == inspectionTarget) return;
+            if (!InspectionChoices.Contains(value)) return;
+            pinnedInspection = true;
+            SelectInspection(value.Target);
+            _ = ReadChosenInspectionAsync();
+        }
+    }
+
+    public string InspectionStatus => inspectionStatus;
+    public string InspectionPhotoStatus => photoStatus ?? (Inspection switch
+    {
+        null => "",
+        { ArchiveId: not null, ImageRef: not null } => "보관 사진 있음",
+        { ArchiveId: null, ImageRef: not null } => "보관 사진 삭제됨",
+        _ => "보관 사진 없음"
+    });
+    public string InspectionDetails => Inspection is not { } result ? "" : string.Join("\n", new[]
+    {
+        Detail("검사 ID", result.InspectionId), Detail("회차 ID", result.CycleId),
+        Detail("촬영 시각", result.CapturedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz")),
+        Detail("이전 검사 ID", result.PreviousInspectionId), Detail("재작업 명령 ID", result.ReworkCommandId)
+    }.OfType<string>());
+    public bool CanViewImage => connected && GetInspectionArchive() is not null;
+    public bool CanDeleteImage => CanAdminister && GetInspectionArchive() is not null &&
+        selected?.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED";
+
+    private InspectionArchiveTarget? GetInspectionArchive() =>
+        inspectionTarget is { } target && Inspection is { ImageRef: not null } data &&
+        Guid.TryParse(data.ArchiveId, out var archive) ? new(target, archive) : null;
+
+    public InspectionArchiveTarget? GetInspectionDeletionTarget() => CanDeleteImage ? GetInspectionArchive() : null;
+
+    private void NotifyInspection()
+    {
+        Notify(nameof(SelectedInspectionChoice));
+        Notify(nameof(InspectionStatus));
+        Notify(nameof(InspectionPhotoStatus));
+        Notify(nameof(InspectionDetails));
+        Notify(nameof(Inspection));
+        Notify(nameof(InspectionSummary));
+        Notify(nameof(CanViewImage));
+        Notify(nameof(CanDeleteImage));
+    }
+
+    private void SelectInspection(InspectionSelection? target)
+    {
+        inspectionRevision++;
+        inspectionTarget = target;
+        Inspection = null;
+        photoStatus = null;
+        inspectionStatus = target is null ? "검사 결과 대기" : "검사 결과 조회 중…";
+        NotifyInspection();
+    }
+
+    private void ResetInspection()
+    {
+        pinnedInspection = false;
+        PublishInspectionChoices([]);
+        SelectInspection(null);
+    }
+
+    private void PublishInspectionChoices(IEnumerable<HistoryV1> rows)
+    {
+        var choices = new List<InspectionChoice>();
+        foreach (var row in rows)
+        {
+            if (row.Kind == "INSPECTION_WHILE_HELD" || !Guid.TryParse(row.OrderId, out var order) || !Guid.TryParse(row.CycleId, out var cycle) ||
+                !Guid.TryParse(row.InspectionId, out var inspection)) continue;
+            choices.Add(new(new(order, cycle, inspection), row.RecordedAt, row.Message));
+        }
+        publishingInspectionChoices = true;
+        try { Replace(InspectionChoices, choices.DistinctBy(choice => choice.Target)); }
+        finally { publishingInspectionChoices = false; }
+
+        if (!pinnedInspection && inspectionTarget != InspectionChoices.FirstOrDefault()?.Target)
+            SelectInspection(InspectionChoices.FirstOrDefault()?.Target);
+        else
+            Notify(nameof(SelectedInspectionChoice));
+    }
+
+    private async Task ReadChosenInspectionAsync()
+    {
+        if (polling is not { } session || inspectionTarget is not { } target) return;
+        var ct = session.Token;
+        var revision = inspectionRevision;
+        var read = ++inspectionRead;
+        try
+        {
+            var result = await ReadInspectionAsync(new Uri(ServerAddress), target, ct);
+            ct.ThrowIfCancellationRequested();
+            if (revision != inspectionRevision || read != inspectionRead) return;
+            if (Inspection?.ArchiveId != result.ArchiveId || Inspection?.ImageRef != result.ImageRef)
+            {
+                photoRead++;
+                photoStatus = null;
+            }
+            Inspection = result;
+            inspectionStatus = "";
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            if (!ct.IsCancellationRequested) ReportSessionExpired();
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or IOException or OperationCanceledException)
+        {
+            if (revision != inspectionRevision || read != inspectionRead || ct.IsCancellationRequested) return;
+            inspectionStatus = "검사 결과 조회 실패 · " + error.Message;
+        }
+        finally
+        {
+            if (revision == inspectionRevision && read == inspectionRead && !ct.IsCancellationRequested)
+                NotifyInspection();
+        }
+    }
+
+    private async Task<InspectionV1> ReadInspectionAsync(Uri server, InspectionSelection target, CancellationToken ct)
+    {
+        var result = await api.RequestAsync<InspectionV1>(server, AdminToken, $"inspections/{target.InspectionId:D}", null, ct);
+        if (!target.Matches(result))
+            throw new JsonException("검사 응답의 주문·회차·검사 ID가 선택한 이력과 일치하지 않습니다.");
+        return result;
+    }
+
+    private async Task UpdateLiveInspectionAsync(Uri server, CancellationToken ct)
+    {
+        var cycleId = Plant?.CycleId;
+        if (Plant?.Stage != "INSPECTING" || !Guid.TryParse(cycleId, out var cycle)) return;
+        var target = InspectionChoices.FirstOrDefault(choice => choice.Target.CycleId == cycle)?.Target;
+        if (target is null) return;
+        if (liveInspection is { } cached && target.Matches(cached)) return;
+        var result = target == inspectionTarget && Inspection is { } displayed && target.Matches(displayed)
+            ? displayed : await ReadInspectionAsync(server, target, ct);
+        ct.ThrowIfCancellationRequested();
+        if (Plant?.CycleId == cycleId) liveInspection = result;
+    }
+
+    public async Task<ArchivedInspectionPhoto?> InspectionImageAsync()
+    {
+        if (!CanViewImage || polling is null || GetInspectionArchive() is not { } target) return null;
+        var ct = polling.Token;
+        var revision = inspectionRevision;
+        var read = ++photoRead;
+        var details = $"주문 ID · {target.Inspection.OrderId:D}\n{InspectionDetails}\n보관 ID · {target.ArchiveId:D}";
+        var decoding = false;
+        bool IsCurrent() => revision == inspectionRevision && read == photoRead &&
+            !ct.IsCancellationRequested && GetInspectionArchive() == target;
+
+        try
+        {
+            photoStatus = "보관 사진 불러오는 중…";
+            Notify(nameof(InspectionPhotoStatus));
+            var bytes = await api.InspectionImageAsync(new Uri(ServerAddress), AdminToken, target.Inspection.InspectionId, ct);
+            decoding = true;
+            var image = await Task.Run(() => DecodeInspectionPhoto(bytes), ct);
+            if (!IsCurrent()) return null;
+            photoStatus = null;
+            return new(image, details);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            if (!ct.IsCancellationRequested) ReportSessionExpired();
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
+        {
+            if (IsCurrent()) await ReadChosenInspectionAsync();
+            if (IsCurrent()) photoStatus = "보관 사진을 찾을 수 없습니다.";
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or
+            NotSupportedException or FormatException or ArgumentException or COMException or InvalidOperationException)
+        {
+            if (IsCurrent()) photoStatus = decoding || error is InvalidDataException
+                ? "보관 사진을 JPEG로 읽을 수 없습니다." : "보관 사진 조회 실패";
+        }
+        finally
+        {
+            if (IsCurrent()) Notify(nameof(InspectionPhotoStatus));
+        }
+        return null;
+    }
+
+    private static BitmapSource DecodeInspectionPhoto(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        var decoder = new JpegBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        var image = decoder.Frames[0];
+        image.Freeze();
+        return image;
+    }
+
+    public Task DeleteImageAsync(InspectionArchiveTarget target)
+    {
+        if (!CanAdminister) return Task.CompletedTask;
+        return ActAsync($"delete:{target.ArchiveId:D}", async (id, ct) =>
+        {
+            var response = await api.RequestAsync<ArchiveDeleteV1>(new Uri(ServerAddress), AdminToken,
+                $"archive/{target.ArchiveId:D}/delete", new { request_id = id, reason = "관리자 보관 검사 사진 삭제" }, ct);
+            ct.ThrowIfCancellationRequested();
+            if (response.RequestId != id || response.RecordId != target.ArchiveId || response.DeletedAt is null)
+                throw new JsonException("삭제 응답의 요청·보관 ID가 일치하지 않습니다.");
+            if (GetInspectionArchive() == target && Inspection is { } data)
+            {
+                inspectionRead++;
+                photoRead++;
+                photoStatus = null;
+                Inspection = data with { ArchiveId = null };
+                NotifyInspection();
+            }
+            ActionStatus = "보관 사진 삭제·감사 기록 완료";
+        });
+    }
+
+    private sealed record ArchiveDeleteV1(Guid? RequestId, Guid? RecordId, DateTimeOffset? DeletedAt);
+}
