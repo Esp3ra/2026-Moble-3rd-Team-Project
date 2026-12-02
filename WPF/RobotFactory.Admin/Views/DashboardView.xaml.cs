@@ -51,6 +51,19 @@ public partial class DashboardView:UserControl
  private async void ReadQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("READ_QR");}
  private async void SaveQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("SAVE_BINDING");}
  private async void More_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.LoadMoreAsync();}
+ private async void MoreHistory_Click(object s,RoutedEventArgs e)
+ {
+  if(Model is {} m)await m.LoadMoreHistoryAsync();
+ }
+ private void CopyHistoryIds_Click(object s,RoutedEventArgs e)
+ {
+  if(Model?.SelectedHistoryIds is not { Length: > 0 } ids)return;
+  try { Clipboard.SetText(ids); }
+  catch(System.Runtime.InteropServices.ExternalException)
+  {
+   MessageBox.Show(Window.GetWindow(this),"클립보드가 사용 중입니다. 잠시 후 다시 복사하세요.","이력 ID 복사");
+  }
+ }
  private async void Restock_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RestockAsync();}
  private async void CreateAccount_Click(object s,RoutedEventArgs e){var password=NewPassword.Password;NewPassword.Clear();if(Model is {} m)await m.CreateAccountAsync(password);}
  private async void ChangeRole_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.ChangeRoleAsync();}
