@@ -160,7 +160,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                     "TO_PICKUP" => "IR2까지 이송 · 정차 확인 대기",
                     "PICKING_UP" => IsConveyorTrial ? "IR2 도착 · 최종 정지 응답 대기" :
                         AgvPickupAccepted ? "AGV 인수 중" : "IR2 정차 · AGV 명령 접수 대기",
-                    "INSPECTING" => Inspection?.CycleId==plant.CycleId && Inspection?.Verdict is not (null or "PASS")
+                    "INSPECTING" => liveInspection?.CycleId==plant.CycleId && liveInspection?.Verdict is not (null or "PASS")
                         ? "검사 결과 확인 필요 · 정차 유지" : "조립 위치 정차 · YOLO 검사",
                     "TO_INSPECTION" => "이전 회차의 검사 이력",
                     "DELIVERING" or "UNLOADING" => "AGV 배송·하역 중",
@@ -181,9 +181,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Plant?.FeedQr?.State=="UNREADABLE" ? $"{QrLocation} 3회 실패 · 벨트 정차 · 재판독이 필요합니다." :
         Plant?.FeedQr?.State=="SAVE_FAILED" ? "QR 판독 성공 · DB 저장 실패 · 저장만 재시도하세요." :
         Plant?.State=="NOT_READY" ? "상단에서 장비 연결을 확인하세요. 카메라와 구동 설정도 준비되어야 시작할 수 있습니다." :
-        Plant?.Stage=="INSPECTING" && Inspection?.CycleId==Plant.CycleId && Inspection?.Verdict is not (null or "PASS")
+        Plant?.Stage=="INSPECTING" && liveInspection?.CycleId==Plant.CycleId && liveInspection?.Verdict is not (null or "PASS")
             ? "검사 결과 확인 필요 · 벨트 정차 유지" : "현재 공정 경고 없음";
-    public string InspectionSummary => Inspection is null ? "검사 결과 대기" :
+    public string InspectionSummary => Inspection is null ? "" :
         $"{(Inspection.AttemptNumber is int attempt ? $"{attempt}차 검사 · " : "")}{Inspection.Verdict}" +
         $"{(Inspection.DispatchStation is int station ? $" · {HubNames.Label(station)}" : "")}\n{string.Join(", ",Inspection.Reasons)}";
     public string StartUnavailableReason => CanStart ? "" : !connected ? "서버·DB 상태 확인 대기" :
@@ -224,10 +224,6 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public string NewLoginId {get;set;}="";
     public string NewDisplayName {get;set;}="";
     public string NewRole {get;set;}="ADMIN";
-    public string RoleToSet {get;set;}="ADMIN";
-    public AdminAccount? SelectedAccount {get;set;}
-    public bool CanViewImage=>connected && Inspection?.ImageRef is not null;
-    public bool CanDeleteImage=>connected && !busy && IsSuperAdmin && Inspection?.ArchiveId is not null && selected?.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED";
     public IReadOnlyList<string> Roles {get;}=["ADMIN","SUPER_ADMIN"];
     public AdminOrderV1? SelectedOrder
     {
@@ -239,8 +235,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             selected = value;
             if (changed)
             {
+                ResetInspection();
                 ResetOrderHistory();
-                Inspection = null;
             }
             Notify();
             NotifyAll();
@@ -270,7 +266,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     public void ClearSession()
     {
-        Stop();AdminToken="";Pallets.Clear();Stock.Clear();Accounts.Clear();
+        Stop();AdminToken="";Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
         ClearOrderHistorySession();
         Cam1=Cam2=Cam3=Cam4=null;Plant=null;requestIds.Clear();NotifyAll();
     }
@@ -281,6 +277,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     private void UpdatePlant(PlantV1 plant)
     {
+        if (Plant?.CycleId != plant.CycleId) liveInspection = null;
         Plant=plant;
         plantFresh=true;
         RetireReconcileAttempt();
@@ -331,6 +328,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                     }
                     CheckSession();
                     loadedOrders = orders.DistinctBy(order => order.OrderId).ToArray();
+                    UpdatePalletRows();
                     nextCursor = cursor;
                     pageCount = pages;
                     PublishOrders(selectFirst: !ordersLoaded);
@@ -342,7 +340,13 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             connected=false;
             var ordersTask=ReadOrders();
             var plantTask=Receive("공정",async()=>{var value=await api.RequestAsync<PlantV1>(server,AdminToken,"plant",null,cancellation);CheckSession();UpdatePlant(value);});
-            var palletTask=Receive("팔레트",async()=>{var value=await api.RequestAsync<PalletPageV1>(server,AdminToken,"pallets?limit=100",null,cancellation);CheckSession();Replace(Pallets,value.Pallets);});
+            var palletTask=Receive("팔레트",async()=>
+            {
+                var value=await api.RequestAsync<PalletPageV1>(server,AdminToken,"pallets?limit=100",null,cancellation);
+                CheckSession();
+                Replace(Pallets,value.Pallets);
+                UpdatePalletRows();
+            });
             var stockTask=Receive("재고",async()=>{var value=await api.RequestAsync<StockPageV1>(server,AdminToken,"stock?limit=100",null,cancellation);CheckSession();Replace(Stock,value.Items);});
             var results=await Task.WhenAll(ordersTask,plantTask,palletTask,stockTask);
             cancellation.ThrowIfCancellationRequested();
@@ -358,10 +362,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             ticks++;
             if (selected is not null && (ticks % 2 == 0 || !historyLoaded || historyCursorInvalid))
                 await Receive("주문 이력", () => LoadHistoryAsync(server, cancellation));
-            if(IsSuperAdmin && ticks%5==0)
-            {
-                await Receive("계정",async()=>{var page=await api.RequestAsync<AccountPageV1>(server,AdminToken,"accounts?limit=100",null,cancellation);CheckSession();Replace(Accounts,page.Accounts);});
-            }
+            if (IsSuperAdmin && (ticks == 1 || ticks % 5 == 0))
+                await ReadAccountsAsync(server, cancellation);
         }
         catch(OperationCanceledException) when(cancellation.IsCancellationRequested){}
         catch(Exception error) when(error is HttpRequestException or JsonException or IOException or OperationCanceledException)
@@ -376,12 +378,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         var id=selected!.OrderId;
         var page = await ReadLatestHistoryAsync(server, id, cancellation);
         if (page is null) return;
-        var inspection=page.Events.FirstOrDefault(item=>item.InspectionId is not null);
-        if(inspection?.InspectionId is string inspectionId)
-        {
-            var data=await api.RequestAsync<InspectionV1>(server,AdminToken,"inspections/"+inspectionId,null,cancellation);
-            cancellation.ThrowIfCancellationRequested();if(selected?.OrderId==id)Inspection=data;
-        }
+        await ReadChosenInspectionAsync();
+        cancellation.ThrowIfCancellationRequested();
+        if (selected?.OrderId == id) await UpdateLiveInspectionAsync(server, cancellation);
     }
     private async Task ReadFramesAsync(CancellationToken cancellation)
     {
@@ -529,28 +528,6 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     public Task LoadMoreAsync() =>
         CanLoadMore ? RefreshSnapshotsAsync(pageCount + 1) : Task.CompletedTask;
-    public Task RestockAsync()
-    {
-        if(!int.TryParse(AddedUnits,out var count) || count<1){ActionStatus="입고 수량은 양의 정수입니다.";NotifyAll();return Task.CompletedTask;}
-        return ActAsync("restock:"+StockKey+":"+count,async(id,ct)=>{await api.RequestAsync<StockV1>(new Uri(ServerAddress),AdminToken,"stock/restocks",new{request_id=id,stock_key=StockKey,added_units=count},ct);ActionStatus="재입고를 저장했습니다.";});
-    }
-    public Task CreateAccountAsync(string password)=>ActAsync("account:"+NewLoginId+NewDisplayName+NewRole+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password))),async(id,ct)=>
-    {
-        await api.RequestAsync<AdminAccount>(new Uri(ServerAddress),AdminToken,"accounts",new{request_id=id,login_id=NewLoginId,display_name=NewDisplayName,role=NewRole,initial_password=password},ct);ActionStatus="계정을 생성했습니다.";
-    });
-    public Task ChangeRoleAsync()=>SelectedAccount is { } account ? ActAsync("role:"+account.AccountId+RoleToSet,async(id,ct)=>{await api.RequestAsync<AdminAccount>(new Uri(ServerAddress),AdminToken,$"accounts/{account.AccountId}/role",new{request_id=id,role=RoleToSet},ct,HttpMethod.Patch);ActionStatus="권한 변경·기존 세션 철회 완료";}):Task.CompletedTask;
-    public async Task<ImageSource?> InspectionImageAsync()
-    {
-        if(!CanViewImage || polling is null || Inspection is null)return null;
-        try
-        {
-            var bytes=await api.ImageAsync(new Uri(ServerAddress),AdminToken,$"inspections/{Inspection.InspectionId}/image",polling.Token);
-            if(bytes is null){ActionStatus="보관된 사진이 없습니다.";NotifyAll();return null;}
-            using var stream=new MemoryStream(bytes);var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;image.StreamSource=stream;image.EndInit();image.Freeze();return image;
-        }
-        catch(Exception error)when(error is HttpRequestException or IOException or OperationCanceledException or NotSupportedException or FormatException or COMException){ActionStatus=error.Message;NotifyAll();return null;}
-    }
-    public Task DeleteImageAsync()=>Inspection?.ArchiveId is string record ? ActAsync("delete:"+record,async(id,ct)=>{await api.RequestAsync<JsonElement>(new Uri(ServerAddress),AdminToken,$"archive/{record}/delete",new{request_id=id,reason="관리자 보관 검사 사진 삭제"},ct);ActionStatus="보관 사진 삭제·감사 기록 완료";}):Task.CompletedTask;
     private void NotifyAll()
     {
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
@@ -560,7 +537,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(OrderPagingStatus));
         Notify(nameof(CanLoadMoreHistory));
         NotifyReconcile();
-        Notify(nameof(CanViewImage));Notify(nameof(CanDeleteImage));
+        Notify(nameof(CanViewImage));
+        Notify(nameof(CanDeleteImage));
+        NotifyAccounts();
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Notify([CallerMemberName]string? name=null)=>PropertyChanged?.Invoke(this,new(name));

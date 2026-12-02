@@ -235,6 +235,7 @@ public sealed partial class DashboardViewModel
             .OrderByDescending(row => row.RecordedAt).ThenByDescending(row => row.RecordId, StringComparer.Ordinal)
             .ToArray();
         PublishHistory();
+        PublishInspectionChoices(historyRows);
     }
 
     private async Task<HistoryPageV1?> ReadLatestHistoryAsync(Uri server, string orderId, CancellationToken ct)
@@ -307,6 +308,7 @@ public sealed partial class DashboardViewModel
             moreHistoryError = "";
             historyCursor = page.NextCursor;
             MergeHistory(historyRows.Concat(page.Events));
+            if (Inspection is null) await ReadChosenInspectionAsync();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)

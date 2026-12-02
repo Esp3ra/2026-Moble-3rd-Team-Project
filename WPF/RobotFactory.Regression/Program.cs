@@ -19,7 +19,7 @@ static partial class Program
         var exit=0;
         dispatcher.BeginInvoke(async()=>
         {
-            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress and order history passed (mock HTTP, no hardware).");}
+            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunInspectionManagement();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress, order history and inspection management passed (mock HTTP, no hardware).");}
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
             finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
         });

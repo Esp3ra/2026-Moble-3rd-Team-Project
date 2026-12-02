@@ -32,7 +32,10 @@ public sealed record DeviceV1(string DeviceId,string BootId,string Mode,string S
 }
 public sealed record FeedQrV1(string ReadId,int Attempt,string State);
 public sealed record PlantV1(string State,string Stage,string? CycleId,List<DeviceV1> Devices,Dictionary<string,bool> CameraReady,DateTimeOffset UpdatedAt,FeedQrV1? FeedQr);
-public sealed record StockV1(string StockKey,int AvailableUnits);
+public sealed record StockV1(string StockKey,int AvailableUnits)
+{
+    public string UnitsLabel => AvailableUnits == 0 ? "0개 · 재고 없음" : $"{AvailableUnits}개";
+}
 public sealed record StockPageV1(List<StockV1> Items,string? NextCursor);
 public sealed record AccountPageV1(List<AdminAccount> Accounts,string? NextCursor);
 public sealed record TicketV1(string RequestId,string State,string PlantState);
@@ -55,6 +58,18 @@ public sealed class FactoryApiClient
     public FactoryApiClient(HttpClient? client=null){Client=client ?? SharedClient;}
     public static readonly JsonSerializerOptions Json=new(){PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower};
     public string Environment {get;private set;}="HARDWARE";
+    public async Task<byte[]> InspectionImageAsync(Uri server, string token, Guid inspectionId, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server, $"/api/v1/inspections/{inspectionId:D}/image"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw await ApiConnection.CreateErrorAsync(response, $"보관 사진 요청 실패 (HTTP {(int)response.StatusCode})", ct).ConfigureAwait(false);
+        if (response.Content.Headers.ContentType?.MediaType != "image/jpeg")
+            throw new InvalidDataException("보관 사진 응답이 JPEG가 아닙니다.");
+        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<T> RequestAsync<T>(Uri server,string token,string path,object? body,CancellationToken cancellation,HttpMethod? method=null)
     {
         using var request=new HttpRequestMessage(method ?? (body is null ? HttpMethod.Get:HttpMethod.Post),new Uri(server,"/api/v1/"+path));

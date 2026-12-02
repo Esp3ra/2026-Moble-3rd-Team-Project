@@ -79,12 +79,23 @@
     <StackPanel Grid.Row="2"><TextBlock Text="{Binding QrSummary}" FontSize="15" FontWeight="SemiBold" Margin="0,6"/><TextBlock Text="{Binding SelectedOrder.ModelName, StringFormat='선택 주문 사양 · {0}'}" FontSize="15"/>
      <StackPanel Orientation="Horizontal"><Button Content="QR 다시 읽기" Click="ReadQr_Click" IsEnabled="{Binding CanReadQr}" FontSize="12" Margin="0,6,8,0"/><Button Content="배정 저장만 재시도" Click="SaveQr_Click" IsEnabled="{Binding CanSaveQr}" FontSize="12" Margin="0,6,8,0"/><Button Content="전체 영상·ROI 열기" Click="QrRoi_Click" FontSize="12" Margin="0,6,0,0"/></StackPanel>
     </StackPanel>
-    <StackPanel Grid.Row="3" Margin="0,8,0,0"><StackPanel Orientation="Horizontal"><Button Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" FontSize="11" MinHeight="26" Padding="6,2"/><Button Content="사진 삭제 · 최상위" Click="DeleteImage_Click" IsEnabled="{Binding CanDeleteImage}" FontSize="11" MinHeight="26" Padding="6,2" Margin="6,0"/></StackPanel><TextBlock Text="{Binding InspectionSummary}" FontSize="14" FontWeight="SemiBold"/><TextBlock Text="{Binding ActionStatus}" FontSize="12" Margin="0,6" Foreground="{StaticResource Muted}"/></StackPanel>
+    <TextBlock Grid.Row="3" Text="{Binding ActionStatus}" TextWrapping="Wrap" FontSize="12" Margin="0,6" Foreground="{StaticResource Muted}"/>
    </Grid></Border>
-   <TabControl Grid.Column="4">
+   <TabControl Grid.Column="4" SelectedIndex="1">
+    <TabItem Header="검사"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="12">
+     <TextBlock Text="선택 주문 검사" Style="{StaticResource Heading}"/>
+     <ComboBox ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}"
+       AutomationProperties.Name="검사 선택" DisplayMemberPath="Label" Margin="0,4,0,8" FontSize="12"/>
+     <TextBlock Text="{Binding InspectionStatus}" TextWrapping="Wrap" FontSize="12"/>
+     <TextBlock Text="{Binding InspectionSummary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+     <TextBlock Text="{Binding InspectionDetails}" TextWrapping="Wrap" Margin="0,6" FontSize="12"/>
+     <TextBlock Text="{Binding InspectionPhotoStatus}" TextWrapping="Wrap" FontSize="12"/>
+     <Button Content="보관 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" Margin="0,6,0,0"/>
+     <Button Content="보관 사진 삭제 · 최상위" Click="DeleteImage_Click" IsEnabled="{Binding CanDeleteImage}" Margin="0,6,0,0"/>
+    </StackPanel></ScrollViewer></TabItem>
     <TabItem Header="재고"><StackPanel Margin="12"><TextBlock Text="좌우 공용 부품 재고" Style="{StaticResource Heading}"/>
-     <ItemsControl ItemsSource="{Binding Stock}"><ItemsControl.ItemTemplate><DataTemplate><Grid Height="38"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="{Binding StockKey}"/><TextBlock Grid.Column="1" Text="{Binding AvailableUnits}"/></Grid></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-     <TextBlock Text="입고 부품" Margin="0,12,0,4"/><ComboBox ItemsSource="{Binding Stock}" DisplayMemberPath="StockKey" SelectedValuePath="StockKey" SelectedValue="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanAdminister}"/>
+     <ItemsControl ItemsSource="{Binding Stock}"><ItemsControl.ItemTemplate><DataTemplate><Grid Height="38"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="{Binding StockKey}"/><TextBlock Grid.Column="1" Text="{Binding UnitsLabel}"/></Grid></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+     <TextBlock Text="입고 부품" Margin="0,12,0,4"/><ComboBox ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanAdminister}"/>
      <TextBlock Text="입고 수량" Margin="0,12,0,4"/><TextBox Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}"/>
      <Button Content="재입고 등록 · 최상위 관리자" Click="Restock_Click" IsEnabled="{Binding CanAdminister}" Margin="0,12"/>
      <TextBlock Text="같은 종류의 팔을 양쪽에 선택하면 공용 재고 2개를 차감합니다." FontSize="12"/>
@@ -93,14 +104,21 @@
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel><TextBlock Text="관리자 계정 · 최상위 전용" Style="{StaticResource Heading}"/>
      <TextBlock Text="아이디"/><TextBox Text="{Binding NewLoginId,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}"/>
-     <TextBlock Text="표시 이름" Margin="0,8,0,0"/><TextBox MaxLength="128" Text="{Binding NewDisplayName,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}"/>
+     <TextBlock Text="표시 이름" Margin="0,8,0,0"/><TextBox Text="{Binding NewDisplayName,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}"/>
      <TextBlock Text="초기 비밀번호" Margin="0,8,0,0"/><PasswordBox x:Name="NewPassword" IsEnabled="{Binding CanAdminister}"/>
      <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding NewRole}" IsEnabled="{Binding CanAdminister}" Margin="0,8"/>
      <Button Content="계정 생성" Click="CreateAccount_Click" IsEnabled="{Binding CanAdminister}"/></StackPanel>
-     <ListBox Grid.Row="1" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount}" DisplayMemberPath="DisplayName" Margin="0,10" IsEnabled="{Binding CanAdminister}"/>
+     <ListBox Grid.Row="1" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount,Mode=TwoWay}" Margin="0,6" IsEnabled="{Binding CanAdminister}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="0,2">
+       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock FontSize="11" TextWrapping="Wrap"><Run Text="ID "/><Run Text="{Binding AccountId,Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding DisplayRole,Mode=OneWay}"/></TextBlock>
+      </StackPanel></DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
      <StackPanel Grid.Row="2">
+     <TextBlock Text="{Binding AccountStatus}" TextWrapping="Wrap" FontSize="12"/>
+     <Button Content="계정 더 보기" Click="MoreAccounts_Click" IsEnabled="{Binding CanLoadMoreAccounts}" Margin="0,4,0,8"/>
      <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding RoleToSet}" IsEnabled="{Binding CanAdminister}"/>
-     <Button Content="선택 계정 권한 변경 · 세션 철회" Click="ChangeRole_Click" IsEnabled="{Binding CanAdminister}" Margin="0,8"/>
+     <Button Content="선택 계정 권한 변경 · 세션 철회" Click="ChangeRole_Click" IsEnabled="{Binding CanChangeRole}" Margin="0,8"/>
      <TextBlock Text="결산·설비 설정은 팀 승인 프로필 확정 후 활성화합니다." FontSize="12"/>
      </StackPanel></Grid></TabItem>
     <TabItem Header="현장 확인"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="12">
@@ -127,10 +145,14 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition/><ColumnDefinition Width="57"/></Grid.ColumnDefinitions>
       <TextBlock Text="팔레트"/><TextBlock Grid.Column="1" Text="상태"/><TextBlock Grid.Column="2" Text="갱신 시각" TextAlignment="Right"/>
      </Grid>
-     <ListBox Grid.Row="2" ItemsSource="{Binding Pallets}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+     <ListBox Grid.Row="2" ItemsSource="{Binding PalletRows}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
       <ListBox.ItemTemplate><DataTemplate><Grid MinHeight="27" Margin="2,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition/><ColumnDefinition Width="57"/></Grid.ColumnDefinitions>
-       <TextBlock Text="{Binding PalletId}" FontSize="13" FontWeight="SemiBold"/><TextBlock Grid.Column="1" Text="{Binding Stage}" FontSize="12" Margin="0,0,4,0"/><TextBlock Grid.Column="2" Text="{Binding UpdatedTime}" TextAlignment="Right" FontSize="12"/>
+       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+       <TextBlock Text="{Binding Pallet.PalletId}" FontSize="13" FontWeight="SemiBold"/>
+       <TextBlock Grid.Column="1" Text="{Binding StateLabel}" Foreground="{Binding StateColor}" TextWrapping="Wrap" FontSize="12" Margin="0,0,4,0"/>
+       <TextBlock Grid.Column="2" Text="{Binding Pallet.UpdatedTime}" TextAlignment="Right" FontSize="12"/>
+       <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding Assignment}" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource Muted}"/>
       </Grid></DataTemplate></ListBox.ItemTemplate>
      </ListBox>
      <TextBlock Grid.Row="3" Text="하역 후 작업자가 팔레트를 회수·재적재합니다." FontSize="12" Margin="0,6,0,0"/>
