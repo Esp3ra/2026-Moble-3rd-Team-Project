@@ -57,8 +57,13 @@ static partial class Program
                 Enumerable.Range(101, 114).Reverse().Select(OrderHistoryWire.Key)),
                 "a burst larger than one page is bridged without omissions or duplicate events");
 
+            string[] inspectionErrors = ["INSPECTION_PART_MISSING", "INSPECTION_MISMATCH", "INSPECTION_INDETERMINATE"];
             view.HistoryFilter = "오류";
-            var commandEvent = view.History.Single();
+            Check(view.History.Select(row => row.Kind).ToHashSet().SetEquals(inspectionErrors.Append("RECOVERY_REQUIRED")),
+                "the error filter includes all three server inspection errors and excludes INSPECTION_PASS");
+            Check(view.History.Where(row => inspectionErrors.Contains(row.Kind)).All(row => row.Error is null),
+                "server inspection errors are included even without an error payload");
+            var commandEvent = view.History.Single(row => row.Kind == "RECOVERY_REQUIRED");
             view.SelectedHistory = commandEvent;
             foreach (var expected in new[] { "장비 결과 대조 필요", "RECONCILE_REQUIRED", "장비 증거 불일치", "LINE", "TO_ASSEMBLY", "실물과 대조하세요." })
                 Check(view.SelectedHistoryDetails.Contains(expected), "optional recovery details are deserialized and displayed");
@@ -70,7 +75,8 @@ static partial class Program
             Check(!view.SelectedHistoryDetails.Contains("오류 코드") && !view.SelectedHistoryDetails.Contains("작업자 안내"),
                 "absent optional detail remains absent");
             view.HistoryFilter = "검사";
-            Check(view.History.Single().Kind == "INSPECTION_PASS", "inspection history filter");
+            Check(view.History.Select(row => row.Kind).ToHashSet().SetEquals(inspectionErrors.Append("INSPECTION_PASS")),
+                "the inspection filter includes both passing and non-passing outcomes");
             view.HistoryFilter = "AGV";
             Check(view.History.Single().Kind == "AGV_PICKUP", "AGV history filter");
             view.HistoryFilter = "전체";
@@ -238,6 +244,9 @@ sealed class OrderHistoryWire : HttpMessageHandler
         59 => new(Key(159), ActiveOrder, ActiveCycle, null, null, Recorded.AddSeconds(59), "WAIT_FEED_QR", "QR_BOUND", "QR 저장"),
         58 => new(Key(158), ActiveOrder, ActiveCycle, null, Key(80), Recorded.AddSeconds(58), "INSPECTING", "INSPECTION_PASS", "검사 합격"),
         57 => new(Key(157), ActiveOrder, ActiveCycle, null, null, Recorded.AddSeconds(57), "PICKING_UP", "AGV_PICKUP", "AGV 인수"),
+        56 => new(Key(156), ActiveOrder, ActiveCycle, null, Key(82), Recorded.AddSeconds(56), "INSPECTING", "INSPECTION_PART_MISSING", "부품 누락"),
+        55 => new(Key(155), ActiveOrder, ActiveCycle, null, Key(83), Recorded.AddSeconds(55), "INSPECTING", "INSPECTION_MISMATCH", "부품 불일치"),
+        54 => new(Key(154), ActiveOrder, ActiveCycle, null, Key(84), Recorded.AddSeconds(54), "INSPECTING", "INSPECTION_INDETERMINATE", "판정 보류"),
         _ => new(Key(100 + sequence), ActiveOrder, ActiveCycle, null, null, Recorded.AddSeconds(sequence), "ASSEMBLING", "PROGRESS", "진행")
     };
 

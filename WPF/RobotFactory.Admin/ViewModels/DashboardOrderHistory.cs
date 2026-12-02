@@ -201,8 +201,9 @@ public sealed partial class DashboardViewModel
     private bool MatchesHistoryFilter(HistoryV1 row) => historyFilter switch
     {
         "오류" => row.Error is not null || row.Kind is "RECOVERY_REQUIRED" or "QR_UNREADABLE"
+            or "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" or "INSPECTION_INDETERMINATE"
             || row.Kind.Contains("FAIL", StringComparison.Ordinal) || row.Kind.Contains("REJECT", StringComparison.Ordinal)
-            || row.Kind.Contains("UNKNOWN", StringComparison.Ordinal) || row.Kind == "INSPECTION_NG",
+            || row.Kind.Contains("UNKNOWN", StringComparison.Ordinal),
         "QR" => row.Kind.Contains("QR", StringComparison.Ordinal),
         "검사" => row.InspectionId is not null || row.Kind.Contains("INSPECTION", StringComparison.Ordinal),
         "AGV" => row.DeviceId == "AGV" || row.Kind.Contains("AGV", StringComparison.Ordinal)
