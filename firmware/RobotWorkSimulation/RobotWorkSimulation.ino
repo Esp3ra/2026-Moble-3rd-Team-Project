@@ -1,11 +1,12 @@
 // Live LINE controller, common serial v1. No timed robot-arm simulation.
 #include <Arduino.h>
+#include <Servo.h>
 #include <stdint.h>
 #include <string.h>
 #include "hardware_profile.h"
 
 enum Op:uint8_t {NONE,DISP,ASM,END,PAUSE_OP,RESUME_OP};
-enum Phase:uint8_t {IDLE,PUSH,REVERSAL,RETRACT,TRAVEL};
+enum Phase:uint8_t {IDLE,PUSH,REVERSAL,RETRACT,TRAVEL,CLAMP_CLOSE,CLAMP_OPEN};
 enum Reply:uint8_t {ACK,RUN,DONE,FAIL,HOLD};
 enum Detail:uint8_t {OK,DISP_TIMER,IR1_STOP,IR2_STOP,BOTH_PAUSED,RESUMED,
   PROFILE_REQUIRED,BAD_TRANSITION,SENSOR_NOT_CLEAR,TRAVEL_TIMEOUT,WATCHDOG,UNKNOWN_SEQ};
@@ -22,6 +23,34 @@ struct Sensor {
   Sensor(uint8_t p):pin(p){}
 };
 Sensor ir1(IR1_PIN),ir2(IR2_PIN);
+void beltStop();
+void actuatorStop();
+Servo clampServo1,clampServo2;
+int clampCurrent1=0,clampCurrent2=0,clampStart1=0,clampStart2=0,clampTarget1=0,clampTarget2=0;
+unsigned long clampUpdatedAt=0;
+static_assert(CLAMP_MOVE_MS>0 && CLAMP_UPDATE_MS>0,"Clamp timing must be positive");
+int clampPulse(int angle){return CLAMP_MIN_US+(int)((long)angle*(CLAMP_MAX_US-CLAMP_MIN_US)/180L);}
+void clampOutput(int first,int second){
+  if(first!=clampCurrent1){clampCurrent1=first;clampServo1.writeMicroseconds(first);}
+  if(second!=clampCurrent2){clampCurrent2=second;clampServo2.writeMicroseconds(second);}
+}
+void beginClamp(bool close){
+  beltStop();actuatorStop();
+  clampStart1=clampCurrent1;clampStart2=clampCurrent2;
+  clampTarget1=clampPulse(close?CLAMP_CLOSED1:CLAMP_OPEN1);
+  clampTarget2=clampPulse(close?CLAMP_CLOSED2:CLAMP_OPEN2);
+  phase=close?CLAMP_CLOSE:CLAMP_OPEN;phaseAt=millis();clampUpdatedAt=phaseAt;
+}
+bool serviceClamp(unsigned long at){
+  unsigned long duration=at-phaseAt;
+  if(duration>=CLAMP_MOVE_MS){clampOutput(clampTarget1,clampTarget2);return true;}
+  if(at-clampUpdatedAt>=CLAMP_UPDATE_MS){
+    clampUpdatedAt=at;
+    clampOutput(clampStart1+(long)(clampTarget1-clampStart1)*(long)duration/(long)CLAMP_MOVE_MS,
+                clampStart2+(long)(clampTarget2-clampStart2)*(long)duration/(long)CLAMP_MOVE_MS);
+  }
+  return false;
+}
 bool elapsed(unsigned long at,unsigned long start,unsigned long duration){return at-start>=duration;}
 
 bool profileReady(){return WIRING_VERIFIED && TIMING_PROFILE_APPROVED &&
@@ -30,10 +59,11 @@ bool profileReady(){return WIRING_VERIFIED && TIMING_PROFILE_APPROVED &&
   PUSH_MS<0x80000000UL && RETRACT_MS<0x80000000UL && REVERSAL_MS<0x80000000UL &&
   IR1_DELAY_MS<TRAVEL_LIMIT_MS && IR2_DELAY_MS<TRAVEL_LIMIT_MS;}
 void beltStop(){digitalWrite(STEP_PIN,HIGH);pulseLow=false;}
-void actuatorStop(){analogWrite(ACT_ENA,0);digitalWrite(ACT_IN1,LOW);digitalWrite(ACT_IN2,LOW);}
+// Servo uses Timer1 on UNO. ENA is strictly ON/OFF, so do not use Timer1 PWM on D9.
+void actuatorStop(){digitalWrite(ACT_ENA,LOW);digitalWrite(ACT_IN1,LOW);digitalWrite(ACT_IN2,LOW);}
 void stopOutputs(){beltStop();actuatorStop();}
 void actuator(bool forward){
-  actuatorStop();digitalWrite(ACT_IN1,forward?HIGH:LOW);digitalWrite(ACT_IN2,forward?LOW:HIGH);analogWrite(ACT_ENA,255);
+  actuatorStop();digitalWrite(ACT_IN1,forward?HIGH:LOW);digitalWrite(ACT_IN2,forward?LOW:HIGH);digitalWrite(ACT_ENA,HIGH);
 }
 const __FlashStringHelper* replyText(Reply r){
   switch(r){case ACK:return F("ACK");case RUN:return F("RUN");case DONE:return F("DONE");case FAIL:return F("FAIL");default:return F("HOLD");}
@@ -98,7 +128,7 @@ void accept(uint32_t cyc,uint32_t seq,Op op){
   }
   if(op==RESUME_OP){
     if(!paused||faulted||(currentCycle&&completedStage<3&&cyc!=currentCycle)){setReply(slot,FAIL,BAD_TRANSITION);return;}
-    unsigned long elapsed=millis()-pausedAt;phaseAt+=elapsed;travelAt+=elapsed;if(detected)detectedAt+=elapsed;
+    unsigned long elapsed=millis()-pausedAt;phaseAt+=elapsed;travelAt+=elapsed;clampUpdatedAt+=elapsed;if(detected)detectedAt+=elapsed;
     paused=false;applyPhase();setReply(slot,DONE,RESUMED);if(active>=0)setReply(active,RUN,OK);return;
   }
   if(!profileReady()){setReply(slot,FAIL,PROFILE_REQUIRED);return;}
@@ -112,7 +142,11 @@ void accept(uint32_t cyc,uint32_t seq,Op op){
     if(!clearSensor(op==ASM?ir1:ir2)){setReply(slot,FAIL,SENSOR_NOT_CLEAR);return;}
     phase=TRAVEL;detected=false;travelAt=millis();
   }
-  active=slot;phaseAt=millis();stopOutputs();applyPhase();setReply(slot,ACK,OK);setReply(slot,RUN,OK);
+  active=slot;phaseAt=millis();stopOutputs();
+  // END is sent only after server-side assembly/inspection PASS gating.
+  // Release the pallet fully before generating the first IR2 travel pulse.
+  if(op==END)beginClamp(false);
+  applyPhase();setReply(slot,ACK,OK);setReply(slot,RUN,OK);
 }
 void command(char* text){
   // Buffered serial lines cannot renew an expired session or start motion.
@@ -147,12 +181,22 @@ void serviceMotion(){
   if(phase==PUSH&&elapsed(at,phaseAt,PUSH_MS)){actuatorStop();phase=REVERSAL;phaseAt=at;}
   else if(phase==REVERSAL&&elapsed(at,phaseAt,REVERSAL_MS)){phase=RETRACT;phaseAt=at;actuator(false);}
   else if(phase==RETRACT&&elapsed(at,phaseAt,RETRACT_MS)){completedStage=1;finish(DISP_TIMER);}
+  else if(phase==CLAMP_CLOSE||phase==CLAMP_OPEN){
+    if(serviceClamp(at)){
+      if(phase==CLAMP_CLOSE){completedStage=2;finish(IR1_STOP);}
+      else{phase=TRAVEL;travelAt=at;detected=false;beltStop();lastEdge=micros();}
+    }
+  }
   else if(phase==TRAVEL){
     if(elapsed(at,travelAt,TRAVEL_LIMIT_MS)){failActive(TRAVEL_TIMEOUT);return;}
     Sensor& target=records[active].op==ASM?ir1:ir2;
     if(!detected&&target.ready&&target.stable==IR_DETECTED){detected=true;detectedAt=at;}
     unsigned long delayMs=records[active].op==ASM?IR1_DELAY_MS:IR2_DELAY_MS;
-    if(detected&&at-detectedAt>=delayMs){bool first=records[active].op==ASM;completedStage=first?2:3;finish(first?IR1_STOP:IR2_STOP);return;}
+    if(detected&&at-detectedAt>=delayMs){
+      if(records[active].op==ASM)beginClamp(true);
+      else{completedStage=3;finish(IR2_STOP);}
+      return;
+    }
     if(elapsed(micros(),lastEdge,STEP_HALF_PERIOD_US)){lastEdge=micros();pulseLow=!pulseLow;digitalWrite(STEP_PIN,pulseLow?LOW:HIGH);}
   }
 }
@@ -161,6 +205,14 @@ void setup(){
   digitalWrite(ACT_ENA,LOW);digitalWrite(ACT_IN1,LOW);digitalWrite(ACT_IN2,LOW);
   pinMode(ACT_ENA,OUTPUT);pinMode(ACT_IN1,OUTPUT);pinMode(ACT_IN2,OUTPUT);
   pinMode(IR1_PIN,INPUT_PULLUP);pinMode(IR2_PIN,INPUT_PULLUP);stopOutputs();
+  // Keep the shipped, unapproved timing profile inert, including the new servos.
+  if(profileReady()){
+    clampCurrent1=clampPulse(CLAMP_OPEN1);clampCurrent2=clampPulse(CLAMP_OPEN2);
+    clampServo1.writeMicroseconds(clampCurrent1);clampServo2.writeMicroseconds(clampCurrent2);
+    clampServo1.attach(CLAMP_SERVO1_PIN,CLAMP_MIN_US,CLAMP_MAX_US);
+    clampServo2.attach(CLAMP_SERVO2_PIN,CLAMP_MIN_US,CLAMP_MAX_US);
+    clampServo1.writeMicroseconds(clampCurrent1);clampServo2.writeMicroseconds(clampCurrent2);
+  }
   ir1.changed=ir2.changed=millis();Serial.begin(115200);Serial.println(F("READY V1"));
 }
 void loop(){
