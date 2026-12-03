@@ -7,7 +7,8 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent
 SKETCH = TESTS.parent / "RobotWorkSimulation"
-SCENARIOS = ("late-heartbeat", "late-sync", "expired-dispense", "timely-heartbeat")
+SCENARIOS = ("late-heartbeat", "late-sync", "expired-dispense", "timely-heartbeat",
+             "clamp-cycle", "pause-close", "pause-open", "watchdog-close", "watchdog-open")
 
 
 def main():
