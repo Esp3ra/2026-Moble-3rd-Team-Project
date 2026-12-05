@@ -39,6 +39,20 @@ CAM1 검사 모드에서는 CAM1·CAM2·CAM4가 준비되어야 합니다. CAM1 
 
 몸통을 찾을 수 없거나 서로 떨어진 몸통 후보의 점수가 비슷하거나 부품 검출이 약하면 판정을 보류합니다. 부품 후보가 없고 해당 영역이 빈 몸통 사진의 같은 자리와 일치할 때 누락으로 판단합니다.
 
+### CAM1 C# 검사기 사용
+
+Python `onnxruntime` 대신 `assembly_vision/windows_inspector`의 C# 검사기(`RobotCamera.exe`)로 같은 CAM1 프레임을 검사할 수 있습니다. 검사기는 카메라를 열지 않고 서버가 확보한 프레임 한 장만 읽습니다.
+
+1. `windows_inspector/model/best.onnx`를 배치하고 `dotnet build RobotCamera.csproj -c Release`로 빌드합니다. 산출물은 `bin/Release/net48/win-x64/RobotCamera.exe`입니다. `--check-model`로 모델 실행을 확인합니다.
+2. 정차 위치에 완성품을 둔 상태에서 WPF 또는 `GET /api/v1/cameras/CAM1/frame`으로 회전 전 CAM1 원본을 저장합니다. `RobotCamera.exe --edit-regions cam1.jpg "%LOCALAPPDATA%\MOBOT\instance\assembly-vision\yolo-regions.json" --rotate 90`을 실행하고, 시계 방향으로 세운 화면에서 머리 → 로봇 기준 왼팔 → 오른팔 순서로 영역을 드래그해 저장합니다. 파일에는 회전 전 원본 기준 정규화 좌표 `[left, top, right, bottom]`와 CAM1 해상도가 기록됩니다. QR ROI 파일과는 별개입니다.
+3. 운영용 `factory-v1.json`에 위의 CAM1 자동 검사 설정과 함께 `"inspection_engine": "CSHARP"`를 지정합니다. 기본 위치가 아닌 검사기를 쓰거나 제한 시간을 바꿀 때는 `"csharp_inspector": {"executable": "...\\RobotCamera.exe", "timeout_seconds": 15}`를 추가합니다. 설정하지 않으면 기존 Python 검사(`PYTHON`)를 사용합니다.
+
+WPF의 `CAM 03 · YOLO 검사 영상` 칸에 검사용 CAM1 영상을 보이려면 `camera_indices`에서 `cam3`을 `cam1`과 같은 장치 번호로 지정합니다. 서버는 카메라를 한 번만 열고 같은 프레임과 JPEG를 두 칸에 공유하며, WPF가 시계 방향 90°로 돌려 표시합니다.
+
+검사 영역 파일이 없거나 형식·CAM1 해상도가 다르면, 또는 검사기·모델이 없으면 자동 운전 준비가 완료되지 않습니다. 영역 파일은 검사할 때마다 다시 읽으므로 영역만 바꾼 경우 서버를 재시작하지 않아도 됩니다. 카메라 위치·방향·해상도나 팔레트 정차 위치가 달라지면 영역을 다시 지정합니다.
+
+검사는 공정 제어 루프 밖의 작업 스레드에서 실행되며, 검사기 프로세스는 낮은 우선순위와 제한된 ONNX 스레드로 동작합니다. 결과가 나올 때까지 벨트는 정차 상태를 유지합니다. 실행 실패·시간 초과·잘못된 출력은 검사 결과로 저장하지 않고 현장 확인으로 보류합니다. 한 프레임에서 검출되지 않은 부위는 누락으로 확정하지 않고 판정 보류(`UNKNOWN`)로 처리합니다. 검출 라벨은 주문 사양으로 바꾸지 않고 그대로 기록합니다. 같은 회차의 합격이 저장된 뒤에만 IR2 이송을 요청합니다.
+
 업무 서버에서 만든 LINE 배포 ZIP은 기본적으로 %LOCALAPPDATA%\MOBOT\releases에 저장합니다.
 
 ~~~powershell
