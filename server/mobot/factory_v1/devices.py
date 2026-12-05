@@ -4,6 +4,7 @@ import urllib.error
 import urllib.parse
 from .common import *
 from . import contracts
+from .contracts import LEGACY_MODE
 
 
 class HttpDevice:
@@ -44,8 +45,10 @@ class HttpDevice:
 
 
 class SimDevice:
-    def __init__(self,device,clock=time.time):
+    def __init__(self,device,clock=time.time,execution_mode=LEGACY_MODE):
         self.device,self.clock=device,clock
+        require(execution_mode in (LEGACY_MODE,contracts.TAUGHT_MODE),'모의 ARM 실행 방식 오류')
+        self.execution_mode=execution_mode
         self.boot=uid();self.records={};self.payloads={};self.log=[]
         self.active=None;self.control=None;self.due=0.;self.left=0.;self.paused=False
         self.last=None;self.lock=__import__('threading').RLock()
@@ -69,6 +72,9 @@ class SimDevice:
             action=data['action']
             allowed={rule[1] for rule in contracts.EVENT_RULES.values() if rule[0]==self.device}|{'PAUSE','RESUME'}
             require(action in allowed,'장비에서 지원하지 않는 동작입니다.',422,'UNSUPPORTED_VERSION')
+            if action=='ASSEMBLE':
+                require(contracts.is_taught(data['params'])==(self.execution_mode==contracts.TAUGHT_MODE),
+                        '모의 ARM 실행 방식과 명령이 다릅니다.',422,'UNSUPPORTED_VERSION')
             if action in ('PAUSE','RESUME'):
                 require(self.control is None,'제어권 변경 요청 처리 중입니다.',409,'CONFLICT')
                 if action=='RESUME':
@@ -101,7 +107,8 @@ class SimDevice:
                 self.emit(command,'DEVICE_RESUMED',{})
         if self.active and not self.paused and self.clock()>=self.due:
             command=self.active
-            if command['action']=='ASSEMBLE' and 'part_order' in command['params']:
+            taught=command['action']=='ASSEMBLE' and contracts.is_taught(command['params'])
+            if command['action']=='ASSEMBLE' and not taught and 'part_order' in command['params']:
                 if self.checkpoint:return
                 order=command['params']['part_order']
                 self.part_index+=1
@@ -113,6 +120,12 @@ class SimDevice:
                     self.records[command['command_id']]=self.result(command,'RUNNING')
                     return
             self.active=None
+            if taught:
+                params=command['params']
+                self.emit(command,contracts.TAUGHT_COMPLETED,dict(route_id=params['route_id'],route_sha256=params['route_sha256'],
+                    completed_parts=list(contracts.TAUGHT_PARTS),standby_verified=True,
+                    controller_execution_completed=True,physical_assembly_verified=False))
+                return
             kind=next(kind for kind,rule in contracts.EVENT_RULES.items() if rule[1]==command['action'])
             detail={k:(command['params']['destination'] if k=='destination' else v) for k,v in contracts.EVENT_RULES[kind][2].items()}
             if command['action']=='DISPENSE':detail['evidence']='TIMER'
@@ -124,7 +137,8 @@ class SimDevice:
             return dict(device_id=self.device,boot_id=self.boot,mode='AUTO',state='PAUSED' if self.paused else 'BUSY' if self.active or self.control else 'IDLE',
                 cycle_id=self.active['cycle_id'] if self.active else None,active_command_id=self.active['command_id'] if self.active else None,
                 last_completed_command_id=self.last,observed_at=now(),online=True,
-                **({'capabilities':[contracts.REFRESH_CAPABILITY]} if self.device=='ARM' else {}))
+                **({'capabilities':[contracts.TAUGHT_CAPABILITY if self.execution_mode==contracts.TAUGHT_MODE
+                                    else contracts.REFRESH_CAPABILITY]} if self.device=='ARM' else {}))
 
     def placement(self,command_id,key,body,boot):
         with self.lock:
