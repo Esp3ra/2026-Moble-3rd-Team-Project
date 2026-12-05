@@ -40,7 +40,12 @@ class Detector : IDisposable
             throw new InvalidDataException("model\\classes.txt에 클래스 이름을 한 줄씩 넣어 주세요.");
 
         using (var options = new SessionOptions())
+        {
+            // The server runs this beside the LINE control loop; keep inference from taking every core.
+            options.IntraOpNumThreads = Math.Max(1, Math.Min(2, Environment.ProcessorCount / 2));
+            options.InterOpNumThreads = 1;
             session = new InferenceSession(modelPath, options);
+        }
         try
         {
             var input = session.InputMetadata.Single();
@@ -59,6 +64,20 @@ class Detector : IDisposable
         {
             session.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>Runs the model on the clockwise-rotated image and returns boxes in source-frame pixels.</summary>
+    public List<Detection> Predict(Bitmap photo, int rotation)
+    {
+        if (rotation == 0) return Predict(photo);
+        using (var oriented = (Bitmap)photo.Clone())
+        {
+            oriented.RotateFlip(rotation == 90 ? RotateFlipType.Rotate90FlipNone
+                : rotation == 180 ? RotateFlipType.Rotate180FlipNone : RotateFlipType.Rotate270FlipNone);
+            var hits = Predict(oriented);
+            foreach (var hit in hits) hit.Box = FrameGeometry.ToSource(hit.Box, rotation, photo.Size);
+            return hits;
         }
     }
 
@@ -322,14 +341,51 @@ static class Program
         return new JavaScriptSerializer().Serialize(result);
     }
 
+    /// <summary>Removes "--rotate N" or the older "--rotate-90" flag and returns the clockwise rotation.</summary>
+    static int TakeRotation(ref string[] args)
+    {
+        var rest = new List<string>();
+        int? rotation = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            int value;
+            if (args[i] == "--rotate-90") value = 90;
+            else if (args[i] == "--rotate" && i + 1 < args.Length) value = FrameGeometry.ParseRotation(args[++i]);
+            else if (args[i] == "--rotate") throw new ArgumentException("--rotate 뒤에 회전 각도를 지정하세요.");
+            else { rest.Add(args[i]); continue; }
+            if (rotation.HasValue && rotation.Value != value) throw new ArgumentException("회전 옵션을 한 번만 지정하세요.");
+            rotation = value;
+        }
+        args = rest.ToArray();
+        return rotation ?? 0;
+    }
+
+    static object Box(RectangleF box, Size size)
+    {
+        var n = FrameGeometry.Normalize(box, size);
+        return new[] { Math.Round(n.Left, 6), Math.Round(n.Top, 6), Math.Round(n.Right, 6), Math.Round(n.Bottom, 6) };
+    }
+
+    static List<Dictionary<string, object>> DescribeHits(IEnumerable<Detection> hits, Size size, string[] names)
+    {
+        var codes = InspectionEngine.MapClasses(names);
+        return hits.OrderByDescending(hit => hit.Score).Select(hit => new Dictionary<string, object> {
+            { "part_id", codes[hit.ClassId] },
+            { "class_name", names[hit.ClassId] },
+            { "score", Math.Round(hit.Score, 4) },
+            { "box", Box(hit.Box, size) },
+        }).ToList();
+    }
+
     static void InspectImages(string[] args)
     {
         const string confirmOption = "--confirm-visible";
+        int rotation = TakeRotation(ref args);
         var imageArguments = args.Skip(5).ToArray();
         bool visibilityConfirmed = imageArguments.Contains(confirmOption);
         var imagePaths = imageArguments.Where(argument => argument != confirmOption).ToArray();
-        if (imagePaths.Length == 0 || imagePaths.Any(path => path.StartsWith("--", StringComparison.Ordinal)))
-            throw new ArgumentException("--inspect-images regions.json H1 L1 R2 image1.jpg [image2.jpg image3.jpg] [--confirm-visible]");
+        if (args.Length < 6 || imagePaths.Length == 0 || imagePaths.Any(path => path.StartsWith("--", StringComparison.Ordinal)))
+            throw new ArgumentException("--inspect-images regions.json H1 L1 R2 image1.jpg [image2.jpg image3.jpg] [--confirm-visible] [--rotate 90]");
         var rects = new JavaScriptSerializer().Deserialize<float[][]>(File.ReadAllText(args[1]));
         if (rects == null || rects.Any(rect => rect == null || rect.Length != 4))
             throw new ArgumentException("regions.json에 [left, top, right, bottom] 영역 3개를 넣으세요.");
@@ -346,10 +402,36 @@ static class Program
                 {
                     image.Save(pixels, ImageFormat.Png);
                     var fingerprint = Convert.ToBase64String(sha.ComputeHash(pixels.ToArray()));
-                    frames.Add(new InspectionFrame { Size = image.Size, Fingerprint = fingerprint, Hits = detector.Predict(image) });
+                    frames.Add(new InspectionFrame { Size = image.Size, Fingerprint = fingerprint, Hits = detector.Predict(image, rotation) });
                 }
             }
-            Console.WriteLine(ResultJson(InspectionEngine.Evaluate(frames, regions, expected, detector.Names, visibilityConfirmed)));
+            var result = InspectionEngine.Evaluate(frames, regions, expected, detector.Names, visibilityConfirmed);
+            // Regions, boxes and frame size all use the source (unrotated) frame.
+            var output = new Dictionary<string, object> {
+                { "verdict", result.verdict }, { "frame_count", result.frame_count },
+                { "expected", result.expected }, { "observations", result.observations },
+                { "defects", result.defects }, { "reasons", result.reasons },
+                { "rotation", rotation }, { "coordinate_space", "RAW_NORMALIZED_LTRB" },
+                { "frame_size", new[] { frames[0].Size.Width, frames[0].Size.Height } },
+                { "detections", frames.Select(frame => DescribeHits(frame.Hits, frame.Size, detector.Names)).ToList() },
+            };
+            Console.WriteLine(new JavaScriptSerializer().Serialize(output));
+        }
+    }
+
+    static void ImageJson(string[] args)
+    {
+        int rotation = TakeRotation(ref args);
+        if (args.Length != 2) throw new ArgumentException("--image-json image.png [--rotate 90]");
+        using (var detector = new Detector())
+        using (var image = new Bitmap(args[1]))
+        {
+            var output = new Dictionary<string, object> {
+                { "rotation", rotation }, { "coordinate_space", "RAW_NORMALIZED_LTRB" },
+                { "frame_size", new[] { image.Width, image.Height } },
+                { "detections", DescribeHits(detector.Predict(image, rotation), image.Size, detector.Names) },
+            };
+            Console.WriteLine(new JavaScriptSerializer().Serialize(output));
         }
     }
 
@@ -365,6 +447,18 @@ static class Program
         try {
             if (args.Length > 0 && args[0] == "--inspect-images") {
                 InspectImages(args);
+                return 0;
+            }
+            if (args.Length > 0 && args[0] == "--image-json") {
+                ImageJson(args);
+                return 0;
+            }
+            if (args.Length > 0 && args[0] == "--edit-regions") {
+                int rotation = TakeRotation(ref args);
+                if (args.Length != 3) throw new ArgumentException("--edit-regions cam1-frame.png yolo-regions.json [--rotate 90]");
+                Application.EnableVisualStyles();
+                using (var editor = new RegionEditor(args[1], args[2], rotation))
+                    Application.Run(editor);
                 return 0;
             }
             if (args.Length == 1 && args[0] == "--check-model") {

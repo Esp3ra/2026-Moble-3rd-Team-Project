@@ -17,6 +17,14 @@ Windows 10 22H2 또는 Windows 11 x64, .NET SDK 10, .NET Framework 4.8 개발자
 
 사진으로 누락을 확인할 때는 몸통의 위치와 가림 여부를 확인한 뒤 `RobotCamera.exe --inspect-images regions.json H1 L1 R2 image1.jpg image2.jpg image3.jpg --confirm-visible`을 실행합니다. 확인 옵션을 생략하면 검출되지 않은 부위는 판정 보류입니다.
 
+## 서버 연결용 명령
+
+서버는 카메라를 직접 열지 않는 아래 명령을 사용합니다. 모든 좌표는 회전 전 원본 프레임 기준 정규화 값 `[left, top, right, bottom]`입니다. `--rotate 90`은 모델 입력만 시계 방향으로 돌리고, 검출 박스는 원본 좌표로 되돌립니다. 이전 시험용 `--rotate-90`도 같은 뜻으로 받습니다.
+
+- `RobotCamera.exe --inspect-images regions.json H2 L3 R1 frame.png --rotate 90`: 판정 JSON에 `frame_size`, `rotation`, 원본 기준 `detections`를 함께 출력합니다.
+- `RobotCamera.exe --image-json frame.png --rotate 90`: 전체 영상 검출 결과(`part_id`, `score`, `box`)를 출력합니다.
+- `RobotCamera.exe --edit-regions frame.png yolo-regions.json --rotate 90`: 저장한 CAM1 프레임을 돌려 보여주고 머리·왼팔·오른팔 영역을 지정해 서버용 검사 영역 파일로 저장합니다.
+
 ## 검증
 
 `dotnet run --project tests/InspectionSmoke.csproj -c Release`는 모의 검출을 사용해 일치, 오장착, 누락, 확인 대기, 중복 프레임, 낮은 점수와 검출 불일치를 점검합니다.

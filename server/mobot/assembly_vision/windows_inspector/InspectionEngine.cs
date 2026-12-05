@@ -188,3 +188,56 @@ sealed class InspectionResult
     public readonly List<string> reasons = new List<string>();
 
 }
+
+/// <summary>
+/// Clockwise display rotation of CAM1. Detection runs on the rotated image, while boxes,
+/// regions and archived photos stay in the original (source) frame coordinates.
+/// </summary>
+static class FrameGeometry
+{
+    public static readonly int[] Rotations = { 0, 90, 180, 270 };
+
+    public static int ParseRotation(string value)
+    {
+        int rotation;
+        if (!Int32.TryParse(value, out rotation) || !Rotations.Contains(rotation))
+            throw new ArgumentException("--rotate에는 0, 90, 180, 270 중 하나를 지정하세요.");
+        return rotation;
+    }
+
+    public static Size RotatedSize(Size source, int rotation)
+    {
+        return rotation % 180 == 0 ? source : new Size(source.Height, source.Width);
+    }
+
+    /// <summary>Maps a rectangle in the clockwise-rotated image back to the source image.</summary>
+    public static RectangleF ToSource(RectangleF rotated, int rotation, SizeF source)
+    {
+        switch (rotation)
+        {
+            case 0: return rotated;
+            case 90: return RectangleF.FromLTRB(rotated.Top, source.Height - rotated.Right, rotated.Bottom, source.Height - rotated.Left);
+            case 180: return RectangleF.FromLTRB(source.Width - rotated.Right, source.Height - rotated.Bottom, source.Width - rotated.Left, source.Height - rotated.Top);
+            case 270: return RectangleF.FromLTRB(source.Width - rotated.Bottom, rotated.Left, source.Width - rotated.Top, rotated.Right);
+            default: throw new ArgumentException("지원하지 않는 회전입니다.");
+        }
+    }
+
+    /// <summary>Maps a source rectangle into the clockwise-rotated image (inverse of ToSource).</summary>
+    public static RectangleF ToRotated(RectangleF source, int rotation, SizeF sourceSize)
+    {
+        switch (rotation)
+        {
+            case 0: return source;
+            case 90: return RectangleF.FromLTRB(sourceSize.Height - source.Bottom, source.Left, sourceSize.Height - source.Top, source.Right);
+            case 180: return RectangleF.FromLTRB(sourceSize.Width - source.Right, sourceSize.Height - source.Bottom, sourceSize.Width - source.Left, sourceSize.Height - source.Top);
+            case 270: return RectangleF.FromLTRB(source.Top, sourceSize.Width - source.Right, source.Bottom, sourceSize.Width - source.Left);
+            default: throw new ArgumentException("지원하지 않는 회전입니다.");
+        }
+    }
+
+    public static RectangleF Normalize(RectangleF box, SizeF size)
+    {
+        return RectangleF.FromLTRB(box.Left / size.Width, box.Top / size.Height, box.Right / size.Width, box.Bottom / size.Height);
+    }
+}

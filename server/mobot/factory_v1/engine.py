@@ -3,6 +3,7 @@ import threading
 from .common import *
 from . import contracts, placements
 from .arm_execution import ArmExecution
+from .vision import INSPECTION_PENDING
 
 TRANSITIONS={
  'DISPENSE':('DISPENSING','TO_ASSEMBLY','LINE','MOVE_TO_ASSEMBLY'),
@@ -542,7 +543,9 @@ class Engine:
         with transaction() as db:
             self.assert_owner(db)
             plant=db.execute('SELECT * FROM V1_PLANT').fetchone()
-            if plant['state']!='RUNNING':return
+            if plant['state']!='RUNNING':
+                # A frame inspected before a pause must not decide the transfer after resuming.
+                self.vision.discard_inspection();return
             job=db.execute("SELECT * FROM V1_VISION_JOBS WHERE state='PENDING' ORDER BY rowid LIMIT 1").fetchone()
             if not job:return
             cycle=self.cycle(db)
@@ -588,7 +591,10 @@ class Engine:
                     db.execute("UPDATE V1_VISION_JOBS SET state='DONE' WHERE job_id=?",(job['job_id'],))
                 return
             else:
-                data=self.vision.inspect_product(cycle['cycle_id'],payload['inspection_id'],json.loads(order['spec']),cycle['pallet_id'],sample)
+                # The C# engine finishes on a worker thread; later ticks collect the same job's result.
+                data=self.vision.run_inspection(job['job_id'],lambda:self.vision.inspect_product(
+                    cycle['cycle_id'],payload['inspection_id'],json.loads(order['spec']),cycle['pallet_id'],sample))
+                if data is INSPECTION_PENDING:return
                 kind='INSPECTION_CAPTURED' if data is not None else 'INSPECTION_UNAVAILABLE'
                 data=data or dict(inspection_id=payload['inspection_id'],reason='NO_FRAME')
                 try:

@@ -46,7 +46,32 @@ static class Program
             incomplete.reasons[0] == "INSUFFICIENT_FRAMES" && incomplete.frame_count == 2, "capture with missing frames");
         Expect(incomplete.expected["left"] == "L1" && incomplete.defects.Count == 0 &&
             incomplete.observations["left"].observation == "UNKNOWN", "incomplete capture retains order and unknown observation");
+        CheckRotationGeometry();
         Console.WriteLine("Inspection smoke tests passed.");
+    }
+
+    static void CheckRotationGeometry()
+    {
+        var source = new SizeF(40, 24);
+        var box = RectangleF.FromLTRB(5, 3, 12, 10);
+        // Same rectangle seen after rotating the 40x24 source clockwise (verified against OpenCV rotation).
+        var rotated = new Dictionary<int, RectangleF> {
+            { 0, RectangleF.FromLTRB(5, 3, 12, 10) },
+            { 90, RectangleF.FromLTRB(14, 5, 21, 12) },
+            { 180, RectangleF.FromLTRB(28, 14, 35, 21) },
+            { 270, RectangleF.FromLTRB(3, 28, 10, 35) },
+        };
+        foreach (var pair in rotated)
+        {
+            Expect(FrameGeometry.ToRotated(box, pair.Key, source) == pair.Value, "rotate source box " + pair.Key);
+            Expect(FrameGeometry.ToSource(pair.Value, pair.Key, source) == box, "map rotated box back " + pair.Key);
+        }
+        Expect(FrameGeometry.RotatedSize(new Size(1920, 1080), 90) == new Size(1080, 1920), "rotated frame size");
+        var shown = RectangleF.FromLTRB(.1f, .2f, .3f, .4f);
+        var mapped = FrameGeometry.ToSource(shown, 90, new SizeF(1, 1));
+        Expect(Near(mapped.Left, .2f) && Near(mapped.Top, .7f) && Near(mapped.Right, .4f) && Near(mapped.Bottom, .9f), "normalized display region");
+        try { FrameGeometry.ParseRotation("45"); Expect(false, "invalid rotation accepted"); }
+        catch (ArgumentException) { }
     }
 
     static InspectionFrame Frame(string id, float? leftScore)
@@ -59,6 +84,8 @@ static class Program
             hits.Add(new Detection { ClassId = 2, Score = leftScore.Value, Box = new RectangleF(75, 45, 10, 10) });
         return new InspectionFrame { Size = new Size(100, 100), Fingerprint = id, Hits = hits };
     }
+
+    static bool Near(float actual, float expected) { return Math.Abs(actual - expected) < 1e-5f; }
 
     static void Expect(bool condition, string description)
     {
