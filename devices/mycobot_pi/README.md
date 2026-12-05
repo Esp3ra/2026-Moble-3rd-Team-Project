@@ -180,8 +180,10 @@ PAUSE는 팔·집게 정지를 읽은 뒤 응답한다. RESUME는 해당 부팅�
 `server/mobot`에서 `python -B -m unittest tests.test_arm_assembly tests.test_arm_vision tests.test_arm_package`를 실행한다. 대역 장치로 18조합, HTTP 명령/갱신/중복/재시작/오류, 실제 위치 확인 조건, 합성 영상 검증, 독립 배포 파일의 CLI 시작 경로를 검사한다. 실제 18종 조합 완주·파지력·조립 품질·3차원 경로 검증과 구분한다.
 ## 주문 서버에 티칭 경로 연결 (2026-12-05)
 
-현장에서 검증한 전체 관절 시퀀스는 `taught_joint_v1` 운영 모드로 연결할 수 있습니다.
-`taught_profile.py`로 정확한 주문 조합과 전체 시퀀스를 해시 고정 묶음으로 내보낸 뒤,
+현장에서 저장한 관절 시퀀스는 `taught_joint_v1` 운영 모드로 연결할 수 있습니다.
+`taught_catalog.py`는 부품별 경로에서 몸통 → 머리 → 왼팔 → 오른팔의 18개 조합을 미리 생성하며,
+명시한 기존 전체 경로는 속도·집게값까지 그대로 보존합니다. 생성만으로 실물 검증을 승인하지 않습니다.
+`taught_profile.py --orders <order-map.json>`으로 주문 목록과 전체 시퀀스를 해시 고정 묶음으로 내보낸 뒤,
 서버 `arm` 설정과 ARM `execution_mode`·`profile_path`를 같은 승인본에 맞춥니다.
 기본 내보내기는 실행 불가 후보이며 기존 카메라 좌표 모드가 기본값으로 유지됩니다.
 
