@@ -115,7 +115,14 @@ class Engine:
         if not order:return
         try:self.arm_execution.require_order(json.loads(order['spec']))
         except Fault as error:
-            self._hold(db,error.body['message'],'ARM');return
+            # No pallet, cycle or device command exists for this order yet.
+            # Stop automatic dispatch rather than requiring physical recovery
+            # with no command that the operator could reconcile.
+            db.execute("UPDATE V1_PLANT SET state='READY',auto_enabled=0,updated_at=? WHERE id=1",(now(),))
+            history(db,dict(order_id=order['order_id'],cycle_id=None,stage='READY'),
+                    'ORDER_ROUTE_UNAVAILABLE',error.body['message'],
+                    extra=dict(error=error.body,operator_action='주문을 취소하거나 검증된 경로 설정을 적용한 후 시작하세요.'))
+            return
         cycle=uid()
         db.execute("INSERT INTO V1_CYCLES(cycle_id,order_id,stage,created_at,updated_at,flow_version) VALUES(?,?,'DISPENSING',?,?,'0.3.0')",
                    (cycle,order['order_id'],now(),now()))

@@ -5,6 +5,7 @@ Coordinates are retained as observations; movement replays saved joint angles.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -163,15 +164,36 @@ def validate_project(data):
     return data
 
 
-def load_project(path):
-    path = Path(path)
-    if not path.exists():
-        return new_project()
+def _project_bytes(path):
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _revision(content):
+    return None if content is None else hashlib.sha256(content).hexdigest()
+
+
+def project_revision(path):
+    """Fingerprint the exact on-disk bytes; None means the file is absent."""
+    return _revision(_project_bytes(path))
+
+
+def load_project_snapshot(path):
+    """Read data and its revision together so a later save can detect changes."""
+    content = _project_bytes(path)
+    if content is None:
+        return new_project(), None
+    try:
+        data = json.loads(content.decode('utf-8-sig'))
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError('조립 파일을 읽을 수 없습니다. 기존 파일과 .bak 백업을 보존하세요: '+str(exc))
-    return validate_project(data)
+    return validate_project(data), _revision(content)
+
+
+def load_project(path):
+    return load_project_snapshot(path)[0]
 
 
 def _atomic_bytes(path, content):
@@ -187,7 +209,16 @@ def _atomic_bytes(path, content):
             os.unlink(temporary)
 
 
-def save_project(path, data):
+_UNCHECKED_REVISION = object()
+
+
+def save_project(path, data, *, expected_revision=_UNCHECKED_REVISION):
+    """Atomically save, optionally refusing to replace an externally edited file.
+
+    Existing non-editor callers can omit the revision. Editors pass the revision
+    returned by load_project_snapshot/save_project, including None for new files.
+    The exclusive sidecar serializes this check and replacement across editors.
+    """
     validate_project(data)
     try:
         content = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)+'\n').encode('utf-8')
@@ -195,9 +226,23 @@ def save_project(path, data):
         raise ValueError('저장할 수 없는 값이 있습니다: '+str(exc))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        _atomic_bytes(Path(str(path)+'.bak'), path.read_bytes())
-    _atomic_bytes(path, content)
+    lock_path = Path(str(path)+'.lock')
+    try:
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError('다른 창에서 저장 중이거나 이전 저장 잠금이 남아 있습니다. 파일을 확인한 뒤 다시 저장하세요.')
+    try:
+        os.close(descriptor)
+        previous = _project_bytes(path)
+        if expected_revision is not _UNCHECKED_REVISION and _revision(previous) != expected_revision:
+            raise ValueError('등록 파일이 외부에서 변경되거나 삭제됐습니다. 실행하지 않았습니다. 파일을 다시 열거나 다른 이름으로 저장하세요.')
+        if previous != content:
+            if previous is not None:
+                _atomic_bytes(Path(str(path)+'.bak'), previous)
+            _atomic_bytes(path, content)
+        return _revision(content)
+    finally:
+        lock_path.unlink()
 
 
 def save_pose(data, name, snapshot, pose_id=None):

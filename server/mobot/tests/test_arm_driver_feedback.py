@@ -254,5 +254,41 @@ class FeedbackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'camera guard'):self.run_move()
         self.assert_one_send()
 
+    def test_legacy_commands_block_sdk_transport_retransmission(self):
+        from tests.test_arm_simple_move import RetryingWireSdk
+        for method in ('send_coords', 'set_gripper_value'):
+            with self.subTest(method=method):
+                self.driver.sdk = RetryingWireSdk()
+                with self.assertRaisesRegex(RuntimeError, '중복 명령 전송'):
+                    self.driver.call(method)
+                self.assertEqual(self.driver.sdk.writes, [(b'target', True)])
+                self.assertNotIn('_write', self.driver.sdk.__dict__)
+
+    def test_legacy_halt_guards_each_write_and_still_checks_idle(self):
+        writes = []
+        self.sdk._write = lambda packet: writes.append(packet)
+        def retry(name):
+            def send():
+                for _ in range(3): self.sdk._write(name)
+                return 1
+            return send
+        self.sdk.stop = retry('stop')
+        self.sdk.clear_queue = retry('clear_queue')
+        self.sdk.gripper_stop = retry('gripper_stop')
+        self.sdk.is_moving = lambda: 0
+        grip = iter([1, 0])
+        self.sdk.is_gripper_moving = lambda: next(grip)
+        with self.assertRaises(Fault): self.driver.halt()
+        self.assertEqual(writes, ['stop', 'clear_queue', 'gripper_stop'])
+        self.assertTrue(self.driver.last_halt['verified_idle'])
+        self.assertEqual(len(self.driver.last_halt['command_failures']), 3)
+
+    def test_legacy_reads_can_retry_transport_without_resending_motion(self):
+        from tests.test_arm_simple_move import RetryingWireSdk
+        self.driver.sdk = RetryingWireSdk()
+        self.assertIsNone(self.driver.call('get_angles'))
+        self.assertEqual(self.driver.call('get_angles'), [1.] * 6)
+        self.assertEqual(self.driver.sdk.writes, [(b'read', False)] * 4)
+
 
 if __name__=='__main__':unittest.main()

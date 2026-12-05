@@ -1,5 +1,6 @@
 """Offline recipe tests; none connect to a robot or certify physical clearance."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from devices.mycobot_pi.teach_model import (
-    FRAME, PARTS, SEQUENCE_LABELS, build_assembly, load_project, new_project,
+    FRAME, PARTS, SEQUENCE_LABELS, build_assembly, load_project, load_project_snapshot,
+    project_revision, new_project,
     resolve_sequence, save_pose, save_project, validate_project, validate_step,
 )
 
@@ -229,7 +231,9 @@ class ProjectStorageTests(unittest.TestCase):
 
     def test_invalid_save_preserves_project_and_backup(self):
         data, _ = registered()
-        save_project(self.path, data); save_project(self.path, data)
+        save_project(self.path, data)
+        save_pose(data, '추가 위치', SNAPSHOT)
+        save_project(self.path, data)
         original, backup = self.path.read_bytes(), Path(str(self.path)+'.bak').read_bytes()
         data['poses']['bad'] = {}
         with self.assertRaises(ValueError): save_project(self.path, data)
@@ -240,6 +244,7 @@ class ProjectStorageTests(unittest.TestCase):
         data, _ = registered()
         save_project(self.path, data)
         original = self.path.read_bytes()
+        save_pose(data, '추가 위치', SNAPSHOT)
         with patch('devices.mycobot_pi.teach_model.os.replace', side_effect=OSError('disk failure')):
             with self.assertRaises(OSError): save_project(self.path, data)
         self.assertEqual(self.path.read_bytes(), original)
@@ -251,6 +256,64 @@ class ProjectStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '기존 파일'):
             load_project(self.path)
         self.assertEqual(self.path.read_text(), '{broken')
+
+    def test_snapshot_revision_uses_the_same_raw_bytes_including_bom(self):
+        data, _ = registered()
+        self.path.parent.mkdir(parents=True)
+        raw = ('\ufeff'+json.dumps(data, ensure_ascii=False)).encode('utf-8')
+        self.path.write_bytes(raw)
+        loaded, revision = load_project_snapshot(self.path)
+        self.assertEqual(loaded, data)
+        self.assertEqual(revision, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(project_revision(self.path), revision)
+
+    def test_stale_editor_cannot_replace_newer_file_or_backup(self):
+        data, key = registered()
+        old_revision = save_project(self.path, data, expected_revision=None)
+        newer = deepcopy(data)
+        newer['poses'][key]['angles'][0] += 10
+        new_revision = save_project(self.path, newer, expected_revision=old_revision)
+        original, backup = self.path.read_bytes(), Path(str(self.path)+'.bak').read_bytes()
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, '외부에서 변경'):
+                save_project(self.path, data, expected_revision=old_revision)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(Path(str(self.path)+'.bak').read_bytes(), backup)
+        self.assertEqual(project_revision(self.path), new_revision)
+        self.assertFalse(Path(str(self.path)+'.lock').exists())
+
+    def test_new_file_created_or_existing_file_deleted_since_load_is_a_conflict(self):
+        data, _ = registered()
+        self.assertEqual(load_project_snapshot(self.path), (new_project(), None))
+        revision = save_project(self.path, data, expected_revision=None)
+        with self.assertRaisesRegex(ValueError, '외부에서 변경'):
+            save_project(self.path, data, expected_revision=None)
+        self.path.unlink()
+        with self.assertRaisesRegex(ValueError, '외부에서 변경'):
+            save_project(self.path, data, expected_revision=revision)
+        self.assertFalse(self.path.exists())
+
+    def test_identical_save_keeps_last_different_backup_and_revision(self):
+        data, key = registered()
+        initial = save_project(self.path, data, expected_revision=None)
+        before = self.path.read_bytes()
+        data['poses'][key]['angles'][0] += 1
+        revision = save_project(self.path, data, expected_revision=initial)
+        for _ in range(2):
+            self.assertEqual(save_project(self.path, data, expected_revision=revision), revision)
+        self.assertEqual(Path(str(self.path)+'.bak').read_bytes(), before)
+
+    def test_competing_editor_lock_refuses_save_without_touching_files(self):
+        data, _ = registered()
+        revision = save_project(self.path, data)
+        before = self.path.read_bytes()
+        lock = Path(str(self.path)+'.lock')
+        lock.write_bytes(b'other writer')
+        with self.assertRaisesRegex(ValueError, '저장 중'):
+            save_project(self.path, data, expected_revision=revision)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(lock.read_bytes(), b'other writer')
+        self.assertFalse(Path(str(self.path)+'.bak').exists())
 
 
 if __name__ == '__main__':

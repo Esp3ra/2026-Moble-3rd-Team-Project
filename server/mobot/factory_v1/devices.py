@@ -52,6 +52,7 @@ class SimDevice:
         self.boot=uid();self.records={};self.payloads={};self.log=[]
         self.active=None;self.control=None;self.due=0.;self.left=0.;self.paused=False
         self.last=None;self.lock=__import__('threading').RLock()
+        self.fault=False
         self.delay=.5
         self.checkpoint=None
         self.part_index=0
@@ -69,6 +70,7 @@ class SimDevice:
             if old:
                 require(self.payloads[data['command_id']]==dump(data),'같은 명령 ID의 내용이 다릅니다.',409,'CONFLICT')
                 return old.copy()
+            require(not self.fault,'중단된 티칭 실행은 현장 대조가 필요합니다.',503,'RECONCILE_REQUIRED','OPERATOR')
             action=data['action']
             allowed={rule[1] for rule in contracts.EVENT_RULES.values() if rule[0]==self.device}|{'PAUSE','RESUME'}
             require(action in allowed,'장비에서 지원하지 않는 동작입니다.',422,'UNSUPPORTED_VERSION')
@@ -89,12 +91,13 @@ class SimDevice:
             self.records[data['command_id']]=self.result(data,'ACCEPTED')
             return self.records[data['command_id']].copy()
 
-    def emit(self,command,kind,data):
+    def emit(self,command,kind,data,state='COMPLETED',error=None):
         event=dict(event_id=uid(),device_id=self.device,boot_id=self.boot,event_seq=len(self.log)+1,cycle_id=command['cycle_id'],command_id=command['command_id'],occurred_at=now(),kind=kind,data=data)
         contracts.event(event)
         self.log.append(event)
-        self.records[command['command_id']]=self.result(command,'COMPLETED',event['event_id'])
-        self.last=command['command_id']
+        self.records[command['command_id']]=self.result(command,state,event['event_id'])
+        self.records[command['command_id']]['error']=error
+        if state=='COMPLETED':self.last=command['command_id']
 
     def update(self):
         if self.control and self.clock()>=self.control[1]:
@@ -102,6 +105,11 @@ class SimDevice:
             if command['action']=='PAUSE':
                 self.left=max(0,self.due-self.clock());self.paused=True
                 self.emit(command,'DEVICE_PAUSED',contracts.PAUSED[self.device])
+                if self.active and self.active['action']=='ASSEMBLE' and contracts.is_taught(self.active['params']):
+                    interrupted=self.active;self.active=None;self.fault=True
+                    failure=Fault(503,'RECONCILE_REQUIRED',
+                                  '티칭 경로 실행 중 정지했습니다. 중간 명령을 재전송하지 않으며 현장 대조가 필요합니다.','OPERATOR').body
+                    self.emit(interrupted,'DEVICE_FAILED',failure,state='UNKNOWN',error=failure)
             else:
                 self.paused=False;self.due=self.clock()+self.left
                 self.emit(command,'DEVICE_RESUMED',{})
@@ -134,9 +142,9 @@ class SimDevice:
     def status(self):
         with self.lock:
             self.update()
-            return dict(device_id=self.device,boot_id=self.boot,mode='AUTO',state='PAUSED' if self.paused else 'BUSY' if self.active or self.control else 'IDLE',
+            return dict(device_id=self.device,boot_id=self.boot,mode='AUTO',state='FAULT' if self.fault else 'PAUSED' if self.paused else 'BUSY' if self.active or self.control else 'IDLE',
                 cycle_id=self.active['cycle_id'] if self.active else None,active_command_id=self.active['command_id'] if self.active else None,
-                last_completed_command_id=self.last,observed_at=now(),online=True,
+                last_completed_command_id=self.last,observed_at=now(),online=not self.fault,
                 **({'capabilities':[contracts.TAUGHT_CAPABILITY if self.execution_mode==contracts.TAUGHT_MODE
                                     else contracts.REFRESH_CAPABILITY]} if self.device=='ARM' else {}))
 

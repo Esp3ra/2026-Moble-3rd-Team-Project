@@ -1,4 +1,5 @@
 """Offline teaching UI checks. Neither SSH nor a robot is opened."""
+from copy import deepcopy
 import json
 import queue
 import threading
@@ -11,6 +12,224 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from devices.mycobot_pi.teach_app import RemoteClient, TeachApp, ssh_command
+from devices.mycobot_pi.teach_model import (
+    load_project, load_project_snapshot, new_project, project_revision,
+    save_pose, save_project, validate_project,
+)
+
+
+class FakeVar:
+    def __init__(self, value=None):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class FakeCombo:
+    """Only the list/index contract; no Tcl interpreter or windows."""
+    def __init__(self):
+        self.values, self.index = [], -1
+
+    def configure(self, *, values):
+        self.values = list(values)
+
+    def current(self, index=None):
+        if index is not None:
+            if not 0 <= index < len(self.values):
+                raise ValueError('bad combo index')
+            self.index = index
+        return self.index
+
+
+class HeadlessEditorTests(unittest.TestCase):
+    """Exercise persistence and selection callbacks without constructing Tk."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        app = self.app = TeachApp.__new__(TeachApp)
+        app.path = Path(self.temporary.name)/'parts.json'
+        app.root, app.demo, app.dirty = None, False, False
+        app.data = new_project()
+        for index, (key, route) in enumerate(app.data['sequences'].items()):
+            pose = save_pose(app.data, key, dict(angles=[0]*6, coords=[0]*6, gripper=100))
+            route['steps'] = [dict(kind='move', pose=pose, speed=50-index)]
+        app.file_revision = save_project(app.path, app.data, expected_revision=None)
+        app.sequence_ids, app.assembly_ids = [], {}
+        app.sequence_combo = FakeCombo()
+        app.assembly_combos = {role: FakeCombo() for role in ('head', 'left', 'right')}
+        app.project_label, app.include_body, app.pose_name = FakeVar(), FakeVar(True), FakeVar('new pose')
+        app.progress_text, app.assembly_info = FakeVar(), FakeVar()
+        app.poses = Mock()
+        app.poses.get_children.return_value = ()
+        app.steps = Mock()
+        app.steps.get_children.return_value = ()
+        app.progress, app.send, app.fail, app.report = Mock(), Mock(), Mock(), Mock()
+        app.confirm_run = Mock(return_value=True)
+        app._refresh_lists()
+
+    def test_duplicate_route_names_select_correct_id_and_keep_it_after_refresh(self):
+        app = self.app
+        second = deepcopy(app.data['sequences']['HEAD1'])
+        second['steps'][0]['speed'] = 17
+        app.data['sequences']['SECOND_CUSTOM'] = second
+        validate_project(app.data)
+        app._refresh_lists()
+        app.sequence_combo.current(app.sequence_ids.index('SECOND_CUSTOM'))
+        self.assertEqual(app._sequence_id(), 'SECOND_CUSTOM')
+        self.assertEqual(len(set(app.sequence_combo.values)), len(app.sequence_ids))
+        # A name edit and dictionary reordering must not silently select HEAD1.
+        app.data['sequences']['SECOND_CUSTOM']['name'] = 'renamed'
+        app.data['sequences'] = dict(reversed(list(app.data['sequences'].items())))
+        app._refresh_lists()
+        self.assertEqual(app._sequence_id(), 'SECOND_CUSTOM')
+        with patch.object(app, '_execute') as execute:
+            app.run_sequence()
+        self.assertEqual(execute.call_args.args[0][0]['speed'], 17)
+        self.assertEqual(execute.call_args.args[1], 'renamed')
+
+    def test_unselected_sequence_does_not_default_to_last_item(self):
+        self.app.sequence_combo.index = -1
+        self.app.run_sequence()
+        self.app.fail.assert_called_once()
+        self.app.send.assert_not_called()
+
+    def test_custom_role_ids_and_same_type_left_right_survive_refresh_and_run(self):
+        app = self.app
+        selected = ('CUSTOM_HEAD1', 'x', 'ARM1_L_alias')
+        source = ('HEAD2', 'ARM3_L', 'ARM3_R')
+        for target, original in zip(selected, source):
+            app.data['sequences'][target] = deepcopy(app.data['sequences'][original])
+        app.data['assembly'].update(zip(('head', 'left', 'right'), selected))
+        validate_project(app.data)
+        app._refresh_lists()
+        self.assertEqual(app._assembly_ids(), selected)
+        head_combo = app.assembly_combos['head']
+        self.assertIn('머리 2', head_combo.values[head_combo.current()])
+        self.assertNotIn('x', app.assembly_ids['right'])
+        self.assertNotIn('ARM1_L_alias', app.assembly_ids['left'])
+        with patch.object(app, '_execute') as execute:
+            app.run_assembly()
+        self.assertEqual([step['label'] for step in execute.call_args.args[0]], ['BODY', *source])
+        app._assembly_changed()
+        self.assertEqual(tuple(app.data['assembly'][key] for key in ('head', 'left', 'right')), selected)
+        app.assembly_combos['head'].current(app.assembly_ids['head'].index('HEAD1'))
+        app._assembly_changed()
+        self.assertEqual(app.data['assembly']['head'], 'HEAD1')
+        self.assertEqual(app.data['assembly']['left'], 'x')
+
+    def test_default_canonical_project_selection_remains_compatible(self):
+        app = self.app
+        self.assertEqual(app._assembly_ids(), ('HEAD1', 'ARM1_L', 'ARM1_R'))
+        app.assembly_combos['right'].current(app.assembly_ids['right'].index('ARM3_R'))
+        app._assembly_changed()
+        self.assertTrue(app.save_file())
+        self.assertEqual(load_project(app.path)['assembly']['right'], 'ARM3_R')
+
+    def external_edit(self):
+        newer = deepcopy(self.app.data)
+        key = next(iter(newer['poses']))
+        newer['poses'][key]['angles'][0] = 10
+        save_project(self.app.path, newer)
+        return self.app.path.read_bytes(), Path(str(self.app.path)+'.bak').read_bytes()
+
+    def test_external_edit_blocks_all_execute_paths_and_preserves_newer_file_and_backup(self):
+        app = self.app
+        newer, backup = self.external_edit()
+        for kind, single in [('move', True), ('grip', True), ('move', False)]:
+            with self.subTest(kind=kind, single=single):
+                app._execute([dict(kind=kind)], 'fake test', single=single)
+                app.send.assert_not_called()
+                self.assertEqual(app.path.read_bytes(), newer)
+                self.assertEqual(Path(str(app.path)+'.bak').read_bytes(), backup)
+        self.assertEqual(app.fail.call_count, 3)
+
+    def test_successful_save_advances_revision_for_next_save(self):
+        app = self.app
+        old = app.file_revision
+        app.data['sequences']['BODY']['steps'][0]['speed'] = 20
+        self.assertTrue(app.save_file())
+        self.assertNotEqual(app.file_revision, old)
+        self.assertEqual(app.file_revision, project_revision(app.path))
+        app.data['sequences']['BODY']['steps'][0]['speed'] = 30
+        self.assertTrue(app.save_file())
+        self.assertEqual(load_project(app.path)['sequences']['BODY']['steps'][0]['speed'], 30)
+
+    def test_capture_conflict_keeps_memory_and_disk_unchanged(self):
+        app = self.app
+        before = deepcopy(app.data)
+        newer, backup = self.external_edit()
+        with patch('devices.mycobot_pi.teach_app.messagebox.askokcancel', return_value=True):
+            app.capture()
+        callback = app.send.call_args.kwargs['callback']
+        with self.assertRaisesRegex(ValueError, '외부에서 변경'):
+            callback(dict(angles=[0]*6, coords=[0]*6, gripper=100))
+        self.assertEqual(app.data, before)
+        self.assertEqual(app.path.read_bytes(), newer)
+        self.assertEqual(Path(str(app.path)+'.bak').read_bytes(), backup)
+
+    def test_save_as_can_rescue_stale_edits_to_new_file_and_then_save_normally(self):
+        app = self.app
+        old_path = app.path
+        newer, _ = self.external_edit()
+        destination = old_path.with_name('rescued.json')
+        with patch('devices.mycobot_pi.teach_app.filedialog.asksaveasfilename', return_value=str(destination)):
+            app.save_as()
+        self.assertEqual(app.path, destination)
+        self.assertEqual(old_path.read_bytes(), newer)
+        self.assertEqual(load_project(destination), app.data)
+        self.assertEqual(app.file_revision, project_revision(destination))
+        self.assertTrue(app.save_file())
+
+    def test_save_as_same_path_does_not_bypass_stale_check(self):
+        app = self.app
+        newer, _ = self.external_edit()
+        with patch('devices.mycobot_pi.teach_app.filedialog.asksaveasfilename', return_value=str(app.path)):
+            app.save_as()
+        self.assertEqual(app.path.read_bytes(), newer)
+        app.fail.assert_called_once()
+
+    def test_failed_save_as_preserves_current_path_revision_data_and_dirty_state(self):
+        app = self.app
+        app.dirty = True
+        before = (app.path, app.file_revision, deepcopy(app.data))
+        with patch('devices.mycobot_pi.teach_app.filedialog.asksaveasfilename', return_value=str(app.path.with_name('new.json'))), \
+                patch('devices.mycobot_pi.teach_app.save_project', side_effect=OSError('disk full')):
+            app.save_as()
+        self.assertEqual((app.path, app.file_revision, app.data), before)
+        self.assertTrue(app.dirty)
+
+    def test_save_as_existing_target_requires_confirmation_and_detects_dialog_race(self):
+        app = self.app
+        destination = app.path.with_name('other.json')
+        save_project(destination, app.data)
+        before = (app.path, app.file_revision)
+        for confirm in (False, True):
+            with self.subTest(confirm=confirm):
+                def answer(*args, **kwargs):
+                    if confirm:
+                        newer = deepcopy(app.data)
+                        newer['sequences']['BODY']['steps'][0]['speed'] = 10
+                        save_project(destination, newer)
+                    return confirm
+                with patch('devices.mycobot_pi.teach_app.filedialog.asksaveasfilename', return_value=str(destination)), \
+                        patch('devices.mycobot_pi.teach_app.messagebox.askyesno', side_effect=answer):
+                    app.save_as()
+                self.assertEqual((app.path, app.file_revision), before)
+        self.assertEqual(load_project(destination)['sequences']['BODY']['steps'][0]['speed'], 10)
+        app.fail.assert_called_once()
+
+    def test_open_file_refreshes_data_and_revision_together(self):
+        app = self.app
+        self.external_edit()
+        with patch('devices.mycobot_pi.teach_app.filedialog.askopenfilename', return_value=str(app.path)):
+            app.open_file()
+        expected, revision = load_project_snapshot(app.path)
+        self.assertEqual((app.data, app.file_revision), (expected, revision))
+        self.assertTrue(app.save_file())
 
 
 class CommandTests(unittest.TestCase):

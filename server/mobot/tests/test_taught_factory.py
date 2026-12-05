@@ -186,6 +186,9 @@ class TaughtFactoryTests(unittest.TestCase):
 
     def test_late_resume_acknowledgements_cannot_clear_assembly_recovery(self):
         assembly=self.assembling()
+        # Model a command accepted but not yet started by the UART owner: only
+        # this idle pause may resume. Pausing active taught motion faults below.
+        self.engine.clients['ARM'].active=None
         self.controls('PAUSE');self.tick(4)
         self.assertEqual(self.client.get('/api/v1/plant',headers=self.auth).json['state'],'PAUSED')
         ticket,commands=self.controls('RESUME')
@@ -201,6 +204,108 @@ class TaughtFactoryTests(unittest.TestCase):
             self.assert_recovery(ticket)
         with closing(connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM V1_COMMANDS WHERE ticket_id=? AND state='COMPLETED'",(ticket,)).fetchone()[0],3)
+
+    def test_active_taught_pause_faults_simulator_and_cannot_resume_or_complete(self):
+        assembly=self.assembling()
+        ticket,_=self.controls('PAUSE');self.tick(4)
+        self.assert_recovery(ticket)
+        arm=self.engine.clients['ARM']
+        self.assertEqual(arm.command(assembly['command_id'])['state'],'UNKNOWN')
+        self.assertEqual([event['kind'] for event in arm.log],['DEVICE_PAUSED','DEVICE_FAILED'])
+        self.assertEqual(arm.status()['state'],'FAULT')
+        self.assertFalse(arm.status()['online'])
+        response=self.client.post('/api/v1/plant/actions',json=dict(request_id=uid(),action='RESUME'),headers=self.auth)
+        self.assertEqual(response.status_code,409,response.json)
+        pause_id=arm.log[0]['command_id']
+        resume=dict(command_id=uid(),device_id='ARM',cycle_id=assembly['cycle_id'],action='RESUME',
+                    params={'pause_command_id':pause_id})
+        with self.assertRaises(Fault):arm.submit(resume,arm.boot)
+        self.now+=2000;self.tick(5)
+        self.assertNotIn(contracts.TAUGHT_COMPLETED,[event['kind'] for event in arm.log])
+        self.assert_recovery(ticket)
+
+    def test_unapproved_next_order_stops_auto_dispatch_without_recovery_dead_end(self):
+        completed=self.prepare()
+        blocked,_=self.order();self.accept(blocked)
+        later=self.prepare()
+        self.start();self.tick(80)
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT factory_status FROM V1_ORDERS WHERE order_id=?',
+                                        (completed['order_id'],)).fetchone()[0],'COMPLETED')
+            plant=db.execute('SELECT * FROM V1_PLANT').fetchone()
+            self.assertEqual(plant['state'],'READY')
+            self.assertEqual(plant['auto_enabled'],0)
+            self.assertIsNone(plant['cycle_id'])
+            self.assertEqual(db.execute('SELECT count(*) FROM V1_CYCLES WHERE closed=0').fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM V1_HISTORY WHERE order_id=? AND kind='ORDER_ROUTE_UNAVAILABLE'",
+                                        (blocked['order_id'],)).fetchone()[0],1)
+        rejected=self.client.post('/api/v1/plant/actions',json=dict(request_id=uid(),action='START'),headers=self.auth)
+        self.assertEqual(rejected.status_code,422,rejected.json)
+        cancelled=self.client.post('/api/v1/orders/'+blocked['order_id']+'/cancel',
+                                   json={'request_id':uid()},headers=self.auth)
+        self.assertEqual(cancelled.status_code,200,cancelled.json)
+        self.tick(5)  # Cancelling the queue head must not restart motion implicitly.
+        self.assertEqual(self.client.get('/api/v1/orders/'+later['order_id'],headers=self.auth).json['factory_status'],'QUEUED')
+        self.start();self.tick(80)
+        self.assertEqual(self.client.get('/api/v1/orders/'+later['order_id'],headers=self.auth).json['factory_status'],'COMPLETED')
+
+    def test_not_executed_taught_reconciliation_records_observation_without_replay(self):
+        assembly=self.assembling()
+        self.engine.hold('Synthetic interrupted taught route','ARM',assembly['command_id'])
+        devices=[dict(device.status(),online=True,state='IDLE',active_command_id=None)
+                 for device in self.engine.clients.values()]
+        for state in ('UNKNOWN','FAILED'):
+            with self.subTest(state=state):
+                with closing(connect(self.path)) as db,db:
+                    db.execute('UPDATE V1_COMMANDS SET state=? WHERE command_id=?',(state,assembly['command_id']))
+                    commands=db.execute('SELECT count(*) FROM V1_COMMANDS').fetchone()[0]
+                    tickets=db.execute('SELECT count(*) FROM V1_TICKETS').fetchone()[0]
+                    audit_count=db.execute("SELECT count(*) FROM V1_AUDIT WHERE action='RECONCILE'").fetchone()[0]
+                payload=dict(request_id=uid(),observation='NOT_EXECUTED',reason='Operator observed no execution',
+                             evidence_ref='test-only-observation')
+                url='/api/v1/commands/'+assembly['command_id']+'/reconcile'
+                # Exercise the available-device branch. Offline devices alone
+                # would already prevent the old, incorrect automatic retry.
+                with patch.object(self.engine,'device_states',return_value=devices):
+                    response=self.client.post(url,json=payload,headers=self.auth)
+                    duplicate=self.client.post(url,json=payload,headers=self.auth)
+                self.assertEqual(response.status_code,200,response.json)
+                self.assertEqual(duplicate.json,response.json)
+                self.assertEqual(set(response.json),{'command_id','resolution','requires_review','recorded_at'})
+                self.assertEqual(response.json['resolution'],'NOT_EXECUTED')
+                self.assertTrue(response.json['requires_review'])
+                with closing(connect(self.path)) as db:
+                    self.assertEqual(db.execute('SELECT state FROM V1_COMMANDS WHERE command_id=?',
+                                                (assembly['command_id'],)).fetchone()[0],state)
+                    self.assertEqual(db.execute('SELECT count(*) FROM V1_COMMANDS').fetchone()[0],commands)
+                    self.assertEqual(db.execute('SELECT count(*) FROM V1_TICKETS').fetchone()[0],tickets)
+                    self.assertEqual(db.execute('SELECT state FROM V1_PLANT').fetchone()[0],'RECOVERY_REQUIRED')
+                    audits=db.execute("SELECT body FROM V1_AUDIT WHERE action='RECONCILE' ORDER BY rowid").fetchall()
+                    self.assertEqual(len(audits),audit_count+1)
+                    self.assertEqual(json.loads(audits[-1][0]),dict(command_id=assembly['command_id'],**payload))
+
+    def test_not_executed_legacy_reconciliation_keeps_existing_queue_behavior(self):
+        self.engine.arm_execution=ArmExecution({})
+        self.engine.clients['ARM']=SimDevice('ARM',clock=lambda:self.now)
+        self.tick()
+        assembly=self.assembling()
+        self.assertFalse(contracts.is_taught(assembly['params']))
+        self.engine.hold('Synthetic legacy interruption','ARM',assembly['command_id'])
+        with closing(connect(self.path)) as db,db:
+            db.execute("UPDATE V1_COMMANDS SET state='UNKNOWN' WHERE command_id=?",(assembly['command_id'],))
+            commands=db.execute('SELECT count(*) FROM V1_COMMANDS').fetchone()[0]
+        devices=[dict(device.status(),online=True,state='IDLE',active_command_id=None)
+                 for device in self.engine.clients.values()]
+        with patch.object(self.engine,'device_states',return_value=devices):
+            response=self.client.post('/api/v1/commands/'+assembly['command_id']+'/reconcile',headers=self.auth,
+                                      json=dict(request_id=uid(),observation='NOT_EXECUTED',reason='Legacy contract regression'))
+        self.assertEqual(response.status_code,200,response.json)
+        self.assertFalse(response.json['requires_review'])
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT state FROM V1_COMMANDS WHERE command_id=?',
+                                        (assembly['command_id'],)).fetchone()[0],'STOPPED')
+            self.assertEqual(db.execute('SELECT count(*) FROM V1_COMMANDS').fetchone()[0],commands+4)
+            self.assertEqual(db.execute('SELECT state FROM V1_PLANT').fetchone()[0],'PAUSING')
 
     def test_full_taught_cycle_uses_exact_order_without_cam2_or_cam4(self):
         cameras=dict(cam1=True,cam2=False,cam3=True,cam4=False)

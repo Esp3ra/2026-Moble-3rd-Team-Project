@@ -80,6 +80,37 @@ def save_point(path, name, coords, replace=False):
             os.unlink(temporary)
 
 
+@contextlib.contextmanager
+def single_mutation_write(sdk, method):
+    original = getattr(sdk, '_write', None)
+    if method not in MUTATING_METHODS or not callable(original):
+        yield
+        return
+    # The controller owns this SDK exclusively. Do not change its class or
+    # installed package, and preserve whether _write was an instance field.
+    fields = getattr(sdk, '__dict__', {})
+    had_field = '_write' in fields
+    previous = fields.get('_write')
+    attempts = 0
+    def guarded_write(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            raise RuntimeError('SDK의 중복 명령 전송을 차단했습니다: '+method+
+                               '. 첫 전송의 실행 여부를 확인한 뒤 복구하세요.')
+        return original(*args, **kwargs)
+    sdk._write = guarded_write
+    try:
+        yield
+        # Also fail closed if an SDK happens to swallow the guard error.
+        if attempts > 1:
+            raise RuntimeError('SDK의 중복 명령 전송을 차단했습니다: '+method)
+    finally:
+        if had_field:
+            sdk._write = previous
+        else:
+            del sdk._write
+
 class SimpleMover:
     def __init__(self, sdk, speed=5, timeout=60, clock=time.monotonic, sleep=time.sleep):
         if type(speed) is not int or not 1 <= speed <= 100:
@@ -91,39 +122,8 @@ class SimpleMover:
         self.blocked = False
         self.last = None
 
-    @contextlib.contextmanager
-    def _single_mutation_write(self, method):
-        original = getattr(self.sdk, '_write', None)
-        if method not in MUTATING_METHODS or not callable(original):
-            yield
-            return
-        # The controller owns this SDK exclusively. Do not change its class or
-        # installed package, and preserve whether _write was an instance field.
-        fields = getattr(self.sdk, '__dict__', {})
-        had_field = '_write' in fields
-        previous = fields.get('_write')
-        attempts = 0
-        def guarded_write(*args, **kwargs):
-            nonlocal attempts
-            attempts += 1
-            if attempts > 1:
-                raise RuntimeError('SDK의 중복 명령 전송을 차단했습니다: '+method+
-                                   '. 첫 전송의 실행 여부를 확인한 뒤 복구하세요.')
-            return original(*args, **kwargs)
-        self.sdk._write = guarded_write
-        try:
-            yield
-            # Also fail closed if an SDK happens to swallow the guard error.
-            if attempts > 1:
-                raise RuntimeError('SDK의 중복 명령 전송을 차단했습니다: '+method)
-        finally:
-            if had_field:
-                self.sdk._write = previous
-            else:
-                del self.sdk._write
-
     def call(self, method, *args):
-        with self._single_mutation_write(method):
+        with single_mutation_write(self.sdk, method):
             return self._timed_call(method, *args)
 
     def _timed_call(self, method, *args):

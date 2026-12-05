@@ -15,10 +15,10 @@ from tkinter import filedialog, messagebox, ttk
 import uuid
 
 try:
-    from .teach_model import (new_project, load_project, save_project, save_pose,
+    from .teach_model import (PARTS, load_project_snapshot, project_revision, save_project, save_pose,
                               resolve_sequence, build_assembly, validate_step)
 except ImportError:
-    from teach_model import (new_project, load_project, save_project, save_pose,
+    from teach_model import (PARTS, load_project_snapshot, project_revision, save_project, save_pose,
                             resolve_sequence, build_assembly, validate_step)
 
 
@@ -240,15 +240,15 @@ class TeachApp:
         self.root, self.path, self.host, self.remote, self.demo = root, Path(project_path), host, remote, demo
         if demo and not self.path.name.endswith('.demo.json'):
             self.path = self.path.with_name(self.path.stem+'.demo.json')
-        self.data = load_project(self.path)
+        self.data, self.file_revision = load_project_snapshot(self.path)
         if not demo and self.data.get('simulation'):
             raise ValueError('연습 파일은 실제 로봇에 사용할 수 없습니다. 새 등록 파일을 선택하세요.')
         self.data['simulation'] = bool(demo)
         self.events, self.client, self.connected = queue.Queue(), None, False
         self.pending, self.snapshot_data = {}, {}
         self.mode, self.dirty, self.closing = 'disconnected', False, False
-        self.sequence_ids = list(self.data['sequences'])
-        self.sequence = tk.StringVar(value=LABELS.get(self.sequence_ids[0], self.sequence_ids[0]))
+        self.sequence_ids = []
+        self.sequence = tk.StringVar(value='')
         self.pose_name = tk.StringVar(value='')
         self.speed, self.grip_value = tk.StringVar(value='5'), tk.StringVar(value='50')
         self.grip_low, self.grip_high, self.wait_seconds = tk.StringVar(value='48'), tk.StringVar(value='58'), tk.StringVar(value='0.5')
@@ -256,9 +256,10 @@ class TeachApp:
         self.live_pose, self.live_detail = tk.StringVar(value='J1~J6  —'), tk.StringVar(value='XYZ / 자세  —')
         self.pose_detail = tk.StringVar(value='저장한 자세를 선택하세요.')
         self.project_label, self.progress_text = tk.StringVar(), tk.StringVar(value='등록 → 한 단계 시험 → 전체 시퀀스 → 조립')
-        self.head = tk.StringVar(value='머리 1')
-        self.left = tk.StringVar(value='팔 1')
-        self.right = tk.StringVar(value='팔 1')
+        self.head = tk.StringVar(value='')
+        self.left = tk.StringVar(value='')
+        self.right = tk.StringVar(value='')
+        self.assembly_ids, self.assembly_combos = {}, {}
         self.include_body = tk.BooleanVar(value=True)
         self.controls = {}
         self.editors = []
@@ -431,13 +432,14 @@ class TeachApp:
         body = ttk.Checkbutton(assembly, text='몸통을 거치대에서 팔레트에 놓는 시퀀스 포함', variable=self.include_body, command=self._assembly_changed)
         body.pack(anchor='w', pady=3)
         self.editors.append(body)
-        for title, variable, choices in [('머리', self.head, ['머리 1', '머리 2']), ('왼쪽 팔', self.left, ['팔 1', '팔 2', '팔 3']), ('오른쪽 팔', self.right, ['팔 1', '팔 2', '팔 3'])]:
+        for role, title, variable in [('head', '머리', self.head), ('left', '왼쪽 팔', self.left), ('right', '오른쪽 팔', self.right)]:
             row = ttk.Frame(assembly)
             row.pack(anchor='w', pady=3)
             ttk.Label(row, text=title, width=9).pack(side='left')
-            combo = ttk.Combobox(row, textvariable=variable, values=choices, state='readonly', width=16)
+            combo = ttk.Combobox(row, textvariable=variable, state='readonly', width=48)
             combo.pack(side='left')
             combo.bind('<<ComboboxSelected>>', lambda _e: self._assembly_changed())
+            self.assembly_combos[role] = combo
             self.editors.append(combo)
         self.assembly_info = tk.StringVar()
         ttk.Label(assembly, textvariable=self.assembly_info, wraplength=640, justify='left').pack(anchor='w', pady=8)
@@ -463,8 +465,26 @@ class TeachApp:
         messagebox.showerror('확인 필요', str(exc), parent=self.root)
 
     def _sequence_id(self):
-        labels = [LABELS.get(key, self.data['sequences'][key].get('name', key)) for key in self.sequence_ids]
-        return self.sequence_ids[labels.index(self.sequence.get())]
+        return self._choice_id(self.sequence_combo, self.sequence_ids)
+
+    @staticmethod
+    def _choice_id(combo, keys):
+        index = combo.current()
+        if not 0 <= index < len(keys):
+            raise ValueError('실행할 시퀀스를 목록에서 선택하세요.')
+        return keys[index]
+
+    def _route_labels(self, keys, include_part=False):
+        # Numbered labels stay unique even when imported names/IDs contain the
+        # same text. Selection always resolves by index to ID, never by name.
+        labels = []
+        for index, key in enumerate(keys):
+            route = self.data['sequences'][key]
+            name = route['name']
+            if include_part:
+                name = PARTS[route['part']]+' · '+name
+            labels.append('{} . {} [{}]'.format(index+1, name, key))
+        return labels
 
     def _selected_pose(self):
         selection = self.poses.selection()
@@ -490,19 +510,27 @@ class TeachApp:
         self._refresh_steps()
 
     def _refresh_lists(self):
+        try:
+            selected = self._sequence_id()
+        except ValueError:
+            selected = None
         self.poses.delete(*self.poses.get_children())
         for key, point in self.data['poses'].items():
             self.poses.insert('', 'end', iid=key, values=(point['name'],))
         self.sequence_ids = list(self.data['sequences'])
-        labels = [LABELS.get(key, self.data['sequences'][key].get('name', key)) for key in self.sequence_ids]
-        self.sequence_combo.configure(values=labels)
-        if self.sequence.get() not in labels:
-            self.sequence.set(labels[0])
+        self.sequence_combo.configure(values=self._route_labels(self.sequence_ids))
+        self.sequence_combo.current(self.sequence_ids.index(selected) if selected in self.sequence_ids else 0)
         self.project_label.set(('연습 파일 · ' if self.demo else '')+str(self.path)+('  • 저장 필요' if self.dirty else ''))
         choices = self.data.get('assembly', {})
-        self.head.set('머리 '+choices.get('head', 'HEAD1')[-1])
-        self.left.set('팔 '+choices.get('left', 'ARM1_L')[3])
-        self.right.set('팔 '+choices.get('right', 'ARM1_R')[3])
+        for role, parts, side in [('head', ('H1', 'H2'), None),
+                                  ('left', ('A1', 'A2', 'A3'), 'left'),
+                                  ('right', ('A1', 'A2', 'A3'), 'right')]:
+            keys = [key for key, route in self.data['sequences'].items()
+                    if route['part'] in parts and route['side'] == side]
+            self.assembly_ids[role] = keys
+            combo = self.assembly_combos[role]
+            combo.configure(values=self._route_labels(keys, include_part=True))
+            combo.current(keys.index(choices[role]))
         self.include_body.set(choices.get('include_body', True))
         self._refresh_steps()
 
@@ -871,11 +899,11 @@ class TeachApp:
             key = save_pose(candidate, name, snapshot, pose_id=duplicate)
             candidate['simulation'] = bool(self.demo)
             try:
-                save_project(self.path, candidate)
+                revision = save_project(self.path, candidate, expected_revision=self.file_revision)
             except Exception:
                 self.progress_text.set('자세 저장 실패 · 기존 자세 유지')
                 raise
-            self.data, self.dirty = candidate, False
+            self.data, self.dirty, self.file_revision = candidate, False, revision
             self._refresh_lists()
             self.poses.selection_set(key)
             self.poses.see(key)
@@ -1016,12 +1044,13 @@ class TeachApp:
     def run_sequence(self):
         try:
             sid = self._sequence_id()
-            self._execute(resolve_sequence(self.data, sid), LABELS.get(sid, sid))
+            self._execute(resolve_sequence(self.data, sid), self.data['sequences'][sid]['name'])
         except Exception as exc:
             self.fail(exc)
 
     def _assembly_ids(self):
-        return 'HEAD'+self.head.get()[-1], 'ARM'+self.left.get()[-1]+'_L', 'ARM'+self.right.get()[-1]+'_R'
+        return tuple(self._choice_id(self.assembly_combos[role], self.assembly_ids[role])
+                     for role in ('head', 'left', 'right'))
 
     def _assembly_changed(self):
         head, left, right = self._assembly_ids()
@@ -1036,7 +1065,8 @@ class TeachApp:
         lines = []
         for sid in names:
             count = len(self.data['sequences'].get(sid, {}).get('steps', []))
-            lines.append('{}: {}단계'.format(LABELS.get(sid, sid), count) if count else LABELS.get(sid, sid)+': 미등록')
+            name = self.data['sequences'][sid]['name']+' ['+sid+']'
+            lines.append('{}: {}단계'.format(name, count) if count else name+': 미등록')
         self.assembly_info.set('\n'.join(lines))
 
     def run_assembly(self):
@@ -1059,7 +1089,7 @@ class TeachApp:
     def save_file(self, quiet=False):
         try:
             self.data['simulation'] = bool(self.demo)
-            save_project(self.path, self.data)
+            self.file_revision = save_project(self.path, self.data, expected_revision=self.file_revision)
             self.dirty = False
             self.project_label.set(('연습 파일 · ' if self.demo else '')+str(self.path))
             if not quiet:
@@ -1075,8 +1105,24 @@ class TeachApp:
             new_path = Path(chosen)
             if self.demo and not new_path.name.endswith('.demo.json'):
                 new_path = new_path.with_name(new_path.stem+'.demo.json')
-            self.path = new_path
-            self.save_file()
+            # Choosing the same file must not bypass the external-change check.
+            if new_path.resolve() == self.path.resolve():
+                self.save_file()
+                return
+            try:
+                revision = project_revision(new_path)
+                if revision is not None and not messagebox.askyesno(
+                        '다른 이름으로 저장', '기존 파일을 덮어쓸까요?\n'+str(new_path), parent=self.root):
+                    return
+                candidate = copy.deepcopy(self.data)
+                candidate['simulation'] = bool(self.demo)
+                revision = save_project(new_path, candidate, expected_revision=revision)
+                self.path, self.data, self.file_revision = new_path, candidate, revision
+                self.dirty = False
+                self._refresh_lists()
+                self.report('파일 저장 완료. 직전 파일은 .bak로 보관합니다.')
+            except Exception as exc:
+                self.fail(exc)
 
     def open_file(self):
         if self.dirty and not messagebox.askyesno('다른 등록 파일', '저장하지 않은 변경이 있습니다. 현재 변경을 버리고 다른 파일을 열까요?', parent=self.root):
@@ -1084,10 +1130,11 @@ class TeachApp:
         chosen = filedialog.askopenfilename(parent=self.root, title='등록 파일 열기', filetypes=[('MOBOT 등록 파일', '*.json')])
         if chosen:
             try:
-                data = load_project(Path(chosen))
+                data, revision = load_project_snapshot(Path(chosen))
                 if bool(data.get('simulation')) != self.demo:
                     raise ValueError('연습 파일과 실제 등록 파일은 서로 다른 모드에서 열어야 합니다.')
                 self.path, self.data, self.dirty = Path(chosen), data, False
+                self.file_revision = revision
                 self._refresh_lists()
             except Exception as exc:
                 self.fail(exc)

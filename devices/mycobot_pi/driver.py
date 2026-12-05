@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from factory_v1.common import require, uid
 from .assembly import age_ms, errors, vector
+from .simple_move import single_mutation_write
 
 
 class ReadUnavailable(RuntimeError):
@@ -70,7 +71,8 @@ class MyCobotDriver:
 
     def call(self, name, *args):
         started = self.clock()
-        value = getattr(self.sdk, name)(*args)
+        with single_mutation_write(self.sdk, name):
+            value = getattr(self.sdk, name)(*args)
         # SDK 3.9.9 can spend three 0.5s receive attempts on one getter.
         # This checks elapsed time after return; it is not a hung-call watchdog.
         if name.startswith(('get_', 'is_')):
@@ -315,7 +317,7 @@ class MyCobotDriver:
         self.last_halt = dict(command_failures=failures, read_failures=reads, verified_idle=False)
         # Queue cleanup must still run when stop or a telemetry query fails.
         try:
-            stopped = self.sdk.stop()
+            stopped = self.call('stop')
             self.last_halt['stop_acknowledgement'] = stopped
             require(type(stopped) is int and stopped == 1, '정지 명령 접수 응답 없음', 503, 'RECONCILE_REQUIRED')
         except Exception as error: failures.append('stop: '+str(error))
@@ -336,7 +338,7 @@ class MyCobotDriver:
             if states.get('is_gripper_moving') == 1 and not grip_stop_sent:
                 grip_stop_sent = True
                 try:
-                    grip_stopped = self.sdk.gripper_stop()
+                    grip_stopped = self.call('gripper_stop')
                     self.last_halt['gripper_stop_acknowledgement'] = grip_stopped
                     require(type(grip_stopped) is int and grip_stopped == 1, '집게 정지 명령 접수 응답 없음', 503, 'RECONCILE_REQUIRED')
                 except Exception as error: failures.append('gripper_stop: '+str(error))
