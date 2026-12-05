@@ -162,12 +162,14 @@ def export_bundle(program_bytes, orders, route_id, layout_id, teach_state_path,
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Export a tested full taught sequence; never connects to hardware')
+    parser = argparse.ArgumentParser(description='Export mapped taught routes; never connects to hardware')
     parser.add_argument('--program', type=Path, required=True)
-    parser.add_argument('--sequence', required=True)
-    parser.add_argument('--head', choices=('H1', 'H2'), required=True)
-    parser.add_argument('--left', choices=('L1', 'L2', 'L3'), required=True)
-    parser.add_argument('--right', choices=('R1', 'R2', 'R3'), required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--sequence', help='One complete sequence, paired with --head/--left/--right')
+    selection.add_argument('--orders', type=Path, help='JSON order-map list, including a generated 18-order catalog')
+    parser.add_argument('--head', choices=('H1', 'H2'))
+    parser.add_argument('--left', choices=('L1', 'L2', 'L3'))
+    parser.add_argument('--right', choices=('R1', 'R2', 'R3'))
     parser.add_argument('--route-id', required=True)
     parser.add_argument('--layout-id', required=True)
     parser.add_argument('--teach-state', required=True)
@@ -177,8 +179,20 @@ def main():
     parser.add_argument('--evidence', help='Reference to the exact full-route physical acceptance record')
     args = parser.parse_args()
     require(not args.output.exists(), '기존 운영 묶음을 덮어쓰지 않습니다.')
-    mapping = [dict(spec=dict(target_head_id=args.head, target_arm_l_id=args.left, target_arm_r_id=args.right),
-                    sequence_id=args.sequence)]
+    if args.orders is not None:
+        if any(value is not None for value in (args.head, args.left, args.right)):
+            parser.error('--orders cannot be combined with --head/--left/--right')
+        mapping = json.loads(args.orders.read_text(encoding='utf-8-sig'))
+        require(isinstance(mapping, list) and 1 <= len(mapping) <= 18, '주문 매핑은 1~18개 목록이어야 합니다.')
+        for entry in mapping:
+            object_fields(entry, ('spec', 'sequence_id'))
+            spec(entry['spec'])
+            text(entry['sequence_id'], 160)
+    else:
+        if any(value is None for value in (args.head, args.left, args.right)):
+            parser.error('--sequence requires --head, --left and --right')
+        mapping = [dict(spec=dict(target_head_id=args.head, target_arm_l_id=args.left, target_arm_r_id=args.right),
+                        sequence_id=args.sequence)]
     data = export_bundle(args.program.read_bytes(), mapping, args.route_id, args.layout_id, args.teach_state,
                          approved_by=args.approved_by, valid_until=args.valid_until, evidence=args.evidence)
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,6 @@
 # 티칭 경로와 주문 조립 통합
 
-갱신: 2026-12-05. 사용자 요청에 따라 현장에서 저장·시험한 관절 시퀀스를 주문 실행에 연결한다. 최신 `Alpha` (`44cd513`)를 별도 clone한 작업 브랜치에서 통합한다. [팀 계약](TEAM.md), [기존 공정](HARDWARE_WORKFLOW.md), [장치 사용법](../devices/mycobot_pi/README.md)을 함께 참고한다.
+갱신: 2026-12-05. 현장에서 저장·시험한 관절 시퀀스를 주문 실행에 연결한다. 최초 통합은 [PR #47](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/pull/47)에 포함됐으며, 주문별 전체 경로 생성도 지원한다. [팀 계약](TEAM.md), [기존 공정](HARDWARE_WORKFLOW.md), [장치 사용법](../devices/mycobot_pi/README.md)을 함께 참고한다.
 
 ## 실행 방식과 완료 의미
 
@@ -26,6 +26,7 @@
 - `factory_v1/arm_execution.py`: 실행 방식, 허용 부품·정확한 주문 조합, 경로 ID·해시 검사.
 - `factory_v1/engine.py`: 티칭 모드에서 IR1 정차·QR/주문 배정 후 BODY 포함 명령 발행. 초기 CAM2 좌표나 장착 갱신 대기점을 만들지 않고 QR와 최종 검사는 유지.
 - `devices/mycobot_pi/taught_profile.py`: 티칭 파일을 해시 고정 운영 묶음으로 내보내기·검증. SDK 연결 없음.
+- `taught_catalog.py`: 등록된 몸통·머리·좌우 팔 경로에서 18개 주문 경로와 매핑을 오프라인 생성. 지정한 기존 전체 경로는 원문 보존.
 - `taught_driver.py`: `TeachController` 관절·집게 실행 공유. 생산 서비스 메인 스레드 하나만 UART 소유, HTTP·이벤트 전달은 별도 스레드.
 - `adapter.py`: 기존 command/cycle/boot ID, SQLite journal, 재전송 중복 방지, 재시작 UNKNOWN, 실패 후 현장 대조 공유.
 - `__main__.py --check`: 운영 승인·해시·배치·유효기간·인계 설정을 장치 연결 없이 검사.
@@ -42,13 +43,42 @@
 
 머리 2종 × 왼팔 3종 × 오른팔 3종 = 18개 조합을 표현한다. 같은 번호의 좌우 팔은 같은 종류지만 **실물 두 개**가 필요하고 각각 다른 장착 경로를 쓴다. 공용 공급 칸의 다음 부품 공급도 현장에서 검증해야 한다.
 
-생산에서는 검증한 **전체 시퀀스 ID를 정확한 주문 사양 하나에 매핑**한다. GUI의 마지막 선택을 주문 기본값으로 읽지 않는다. 현재 부품별 경로를 다시 연결하면 46단계이고 현장 전체 경로는 41단계이며 일부 속도도 다르다. 따라서 자동 경로 합성 없이 검증한 전체 경로의 순서·속도·파지 범위를 보존한다. 다른 조합은 전체 경로 시험 후 `orders`에 별도로 등록한다. 부품 여섯 종류를 등록했다고 18개 조합을 승인하지 않는다.
+생산에서는 **전체 시퀀스 ID를 정확한 주문 사양 하나에 매핑**한다. GUI의 마지막 선택을 주문 기본값으로 읽지 않는다. `taught_catalog`가 몸통 → 주문 머리 → 주문 왼팔 → 주문 오른팔의 기존 경로를 미리 연결하고, 서버는 주문 사양에 해당하는 경로를 자동 선택한다. 실행 중 새로운 경유점이나 보정 좌표를 생성하지 않는다.
+
+기존 전체 경로는 주문과 ID를 `--overrides`에 명시하면 그대로 쓴다. 현재 부품별 경로는 연결 시 46단계이고 시험한 전체 경로 두 개는 41단계이며 일부 속도도 다르므로, 단계 삭제·속도 통일·이름 추측으로 대체하지 않는다. 나머지 조합도 각 부품 경로의 순서·속도·집게 명령·읽힘 범위를 원문 그대로 연결한다. 각 부품 경로가 동일 공통 대기에서 시작·종료하고 마지막 집게 명령이 열린 범위인지 검사한다. 생성은 경로 연결의 구조 검증이며 18개 실물 조합의 합격을 뜻하지 않는다.
 
 등록 화면은 표시명이 아닌 고유 시퀀스 ID를 선택·보존한다. 사용자 정의 ID도 `part`/`side` 메타데이터에 따라 머리·왼팔·오른팔 선택에 표시한다. 파일을 연 뒤 다른 창이나 외부 편집기가 내용을 바꾸면 저장과 실행을 거절한다. 다시 열거나 다른 이름으로 저장해 변경을 대조하며, 실패한 저장은 현재 파일 경로와 메모리 자세를 바꾸지 않는다.
 
 ## 비공개 운영 묶음 준비
 
 ARM 소스 ZIP을 푼 디렉터리에서 내보낸다. 아래는 예시이며 실제 자세 파일은 저장소 밖에 둔다.
+
+18개 조합을 만들 때 먼저 실제로 시험한 전체 경로를 보존할 목록을 준비한다. 이 파일은 예시이며 실제 시퀀스 ID를 확인해 작성한다. `spec`은 아래 세 키를 모두 포함한다.
+
+```json
+[
+  {"spec":{"target_head_id":"H1","target_arm_l_id":"L1","target_arm_r_id":"R1"},"sequence_id":"FULL_BODY_HEAD1_ARM1"},
+  {"spec":{"target_head_id":"H2","target_arm_l_id":"L2","target_arm_r_id":"R3"},"sequence_id":"FULL_BODY_HEAD2_ARM2L_ARM3R"}
+]
+```
+
+```sh
+python -m devices.mycobot_pi.taught_catalog \
+  --program /private/assembly-teach.json \
+  --overrides /private/tested-full-routes.json \
+  --output-dir /private/orders-v1
+
+python -m devices.mycobot_pi.taught_profile \
+  --program /private/orders-v1/composed-program.json \
+  --orders /private/orders-v1/order-map.json \
+  --route-id station-a-orders-v1 --layout-id station-a-v1 \
+  --teach-state /private/teach/events.state.json \
+  --output /private/orders-v1/route-candidate.json
+```
+
+`--output-dir`는 아직 없는 폴더여야 한다. 원본 파일을 수정하지 않고 `composed-program.json`, `order-map.json`, `report.json`을 생성한다. 보고서는 원본 바이트 SHA-256, 역할 선택, 조합별 기존 경로/생성 구분과 경로 해시를 담는다. `part`/`side` 메타데이터가 역할마다 유일하면 ID가 달라도 자동 선택한다. 동일 역할 후보가 여럿이면 `--roles /private/role-map.json`으로 `B`, `H1`, `H2`, `L1`~`L3`, `R1`~`R3` 중 필요한 역할의 시퀀스 ID를 명시한다. 예: `{"B":"BODY","H1":"MY_GREEN_HEAD"}`. 모호한 역할이나 기존 생성 ID 충돌은 거절한다.
+
+한 조합만 내보내는 기존 명령도 유지한다. `--orders`와 단일 조합 옵션은 함께 사용할 수 없다.
 
 ```sh
 python -m devices.mycobot_pi.taught_profile \
@@ -62,7 +92,7 @@ python -m devices.mycobot_pi.taught_profile \
 
 기본 출력은 `approved=false` 후보이며 실행이 거절된다. 최종 경로와 공급·장착·대기 연결을 실제 검증한 뒤 `--approved-by`, `--valid-until` (시간대 포함 ISO 시각), `--evidence` (해당 시험 기록 참조)를 지정해 **새 파일**로 내보낸다. 기존 파일은 덮어쓰지 않는다. 승인 정보도 해시에 포함되므로 승인본 출력의 서버 설정을 함께 사용한다.
 
-원본 SHA-256과 프로그램 스냅샷을 보존한다. `route_sha256`은 이 필드를 제외한 운영 묶음의 canonical JSON SHA-256이다. 실행 도중 원본을 편집해도 접수 경로가 바뀌지 않는다. 승인 만료, 내용 변경, 모의 파일, 다른 프레임, 경로 누락, 공통 대기 시작/끝 불일치는 거절한다. 마지막 집게 명령과 읽힘 범위도 승인한 열린 상태에 들어가야 한다.
+원본 SHA-256과 프로그램 스냅샷을 보존한다. 조합 생성 시 최초 티칭 원본의 해시는 `report.json`, 운영 묶음 입력인 `composed-program.json`의 해시는 묶음 `source_sha256`에 기록된다. `route_sha256`은 이 필드를 제외한 운영 묶음의 canonical JSON SHA-256이다. 실행 도중 원본을 편집해도 접수 경로가 바뀌지 않는다. 승인 만료, 내용 변경, 모의 파일, 다른 프레임, 경로 누락, 공통 대기 시작/끝 불일치는 거절한다. 마지막 집게 명령과 읽힘 범위도 승인한 열린 상태에 들어가야 한다.
 
 ARM 비공개 설정에는 기존 인증·포트 설정과 함께 다음 값을 넣는다.
 
@@ -90,6 +120,8 @@ ARM 비공개 설정에는 기존 인증·포트 설정과 함께 다음 값을 
 ```
 
 서버와 ARM 양쪽에서 같은 조합·route ID·해시를 검사한다. 미승인 주문은 자동공정 시작 전에 막는다. 티칭 방식은 위치 계산용 cam2와 기존 파지 관측용 cam4를 필수로 요구하지 않는다. cam1 QR와 설정된 최종 검사 카메라는 계속 필요하다.
+
+위 JSON은 한 조합 예시다. 18개 목록으로 내보내면 CLI 출력의 `arm.allowed_specs`에는 18개 모두, `enabled_parts`에는 H1·H2·L1~L3·R1~R3가 들어간다. 이 출력의 `arm` 객체로 서버 설정의 `arm`만 교체하고 기존 장치 주소·인증키·LINE·검사 설정은 보존한다. 승인 정보를 바꾸면 해시도 달라지므로 승인본을 다시 내보낸 출력으로 서버와 ARM을 함께 맞춘다. 티칭 파일 수정 후에도 같은 생성·검토·승인·내보내기 절차로 새 버전을 만든다.
 
 한 주문을 마친 뒤 다음 대기 주문의 경로가 미승인이면 자동 시작을 끄고 `READY`를 유지하며 `ORDER_ROUTE_UNAVAILABLE` 이력을 남긴다. 아직 팔레트·회차·장치 명령을 만들지 않은 거절을 물리 복구 상태로 처리하지 않는다. 해당 주문 취소 또는 검증된 경로 설정 적용 후 명시적으로 다시 시작한다.
 

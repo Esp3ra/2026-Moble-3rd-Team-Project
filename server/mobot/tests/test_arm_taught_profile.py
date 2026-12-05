@@ -295,6 +295,50 @@ class TaughtProfileTests(unittest.TestCase):
             self.assertNotEqual(repeated.returncode, 0)
             self.assertEqual(output.read_bytes(), before)
 
+    def test_cli_order_manifest_exports_distinct_routes_and_rejects_ambiguous_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source, manifest, output = folder/'program.json', folder/'orders.json', folder/'route.json'
+            program = fake_program()
+            program['sequences']['SECOND'] = deepcopy(program['sequences'][FULL])
+            program['sequences']['SECOND']['steps'][1]['speed'] = 37
+            mappings = [dict(spec=SPEC, sequence_id=FULL),
+                        dict(spec=dict(SPEC, target_head_id='H1'), sequence_id='SECOND')]
+            source.write_text(json.dumps(program), encoding='utf-8')
+            manifest.write_text(json.dumps(mappings), encoding='utf-8-sig')
+            bootstrap = ("import sys,runpy; sys.path[:0]=sys.argv[1:3]; "
+                         "sys.argv=['taught_profile']+sys.argv[3:]; "
+                         "runpy.run_module('devices.mycobot_pi.taught_profile',run_name='__main__'); "
+                         "assert not any(k.startswith('pymycobot') for k in sys.modules)")
+            base = [sys.executable, '-I', '-X', 'utf8', '-B', '-c', bootstrap, str(REPO), str(SERVER),
+                    '--program', str(source), '--route-id', 'multiple-orders', '--layout-id', 'fake-layout',
+                    '--teach-state', '/fake/state.json', '--output', str(output)]
+            def run(*args):
+                return subprocess.run(base+list(args), cwd=folder, capture_output=True,
+                                      text=True, encoding='utf-8', timeout=15)
+            for arguments in (['--orders', str(manifest), '--head', 'H1'],
+                              ['--orders', str(manifest), '--sequence', FULL],
+                              ['--sequence', FULL, '--head', 'H2']):
+                rejected = run(*arguments)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertFalse(output.exists())
+            for bad in ({'orders': mappings}, [], mappings*10,
+                        [dict(mappings[0], extra=True)],
+                        [dict(spec=dict(SPEC, target_arm_r_id='L1'), sequence_id=FULL)]):
+                manifest.write_text(json.dumps(bad), encoding='utf-8')
+                rejected = run('--orders', str(manifest))
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertFalse(output.exists())
+            manifest.write_text(json.dumps(mappings), encoding='utf-8-sig')
+            exported = run('--orders', str(manifest))
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            data = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual(data['orders'], mappings)
+            self.assertEqual(data['program']['sequences']['SECOND'], program['sequences']['SECOND'])
+            self.assertIs(data['approved'], False)
+            self.assertEqual(json.loads(exported.stdout)['arm']['allowed_specs'], [m['spec'] for m in mappings])
+            self.assert_invalid(data)
+
 
 if __name__ == '__main__':
     unittest.main()

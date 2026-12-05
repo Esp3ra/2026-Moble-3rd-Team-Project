@@ -12,7 +12,7 @@ def build(target):
         '__init__.py', 'common.py', 'contracts.py', 'devices.py', 'api.py', 'account_policy.py', 'pose_math.py', 'assembly_parts.py')]
     device = ['devices/mycobot_pi/'+name for name in (
         '__init__.py', '__main__.py', 'adapter.py', 'assembly.py', 'driver.py', 'geometry.py', 'simple_move.py',
-        'teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py',
+        'teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py', 'taught_catalog.py',
         'requirements.txt', 'config.example.json', 'profile.example.json', 'README.md')]
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
