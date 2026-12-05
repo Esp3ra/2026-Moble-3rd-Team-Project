@@ -7,6 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -324,10 +325,12 @@ class EngineFlowTests(unittest.TestCase):
         vision.inspection_worker = ThreadPoolExecutor(max_workers=1)
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         self.gate = None
+        self.inspection_started = Event()
 
         def inspect(data):
             if self.gate is not None:
-                self.gate.wait(5)
+                self.inspection_started.set()
+                self.gate.wait()
             result = self.inspector.inspect_product(
                 cycle_id=data["cycle_id"], inspection_id=data["inspection_id"], frame=frame,
                 frame_id=data["frame_id"], captured_at=data["captured_at"], qr_read=data["qr_read"],
@@ -349,6 +352,8 @@ class EngineFlowTests(unittest.TestCase):
             self.now += .25
             self.engine.tick()
             time.sleep(0.002)  # Lets the inspection worker finish between control ticks.
+            if self.gate is not None and self.inspection_started.is_set():
+                break
             with closing(connect(self.path)) as db:
                 if db.execute("SELECT 1 FROM V1_INSPECTIONS WHERE body IS NOT NULL").fetchone() and \
                         db.execute("SELECT 1 FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone():
@@ -391,19 +396,31 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(plant, "RECOVERY_REQUIRED")
 
     def test_control_ticks_continue_while_the_inspector_runs(self):
-        import threading
-        self.gate = threading.Event()
+        self.gate = Event()
+        self.addCleanup(self.gate.set)
         self.spec = SPEC
-        self.run_cycle(ticks=120)
-        inspection, pickup, plant = self.rows()
-        self.assertIsNone(inspection["body"])  # still running: no verdict, no transfer
-        self.assertEqual((pickup, plant), (0, "RUNNING"))
-        started = time.monotonic()
-        for _ in range(20):
-            self.now += .25
-            self.engine.tick()
-        self.assertLess(time.monotonic() - started, 2)  # ticks are not blocked by the worker
-        self.gate.set()
+
+        def check_control_progress():
+            self.run_cycle(ticks=120)
+            self.assertTrue(self.inspection_started.is_set())
+            inspection, pickup, plant = self.rows()
+            self.assertIsNone(inspection["body"])
+            self.assertEqual((pickup, plant), (0, "RUNNING"))
+            for _ in range(20):
+                self.now += .25
+                self.engine.tick()
+            self.assertFalse(self.gate.is_set())
+            self.assertIsNone(self.rows()[0]["body"])
+
+        # The gate stays closed until control ticks finish. The timeout detects a
+        # deadlock; it is not a CPU/disk speed assertion or an automatic release.
+        with ThreadPoolExecutor(max_workers=1) as control:
+            try:
+                control.submit(check_control_progress).result(timeout=30)
+            except TimeoutError:
+                self.fail("Control ticks waited for the blocked inspection worker")
+            finally:
+                self.gate.set()
         self.run_cycle_more()
         inspection, pickup, _ = self.rows()
         self.assertEqual(json.loads(inspection["body"])["verdict"], "PASS")
