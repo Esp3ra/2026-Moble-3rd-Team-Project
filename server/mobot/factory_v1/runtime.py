@@ -5,6 +5,7 @@ from .engine import Engine
 from .devices import HttpDevice,SimDevice,create_adapter_api
 from .vision import PcVision
 from .api import create_api
+from .arm_execution import ArmExecution
 from orders import initialize_orders
 from server_paths import instance_directory
 
@@ -13,6 +14,7 @@ def install(app):
     path=Path(app.config['ORDER_DB'])
     config_path=path.parent/'factory-v1.json'
     settings=json.loads(config_path.read_text(encoding='utf-8-sig')) if config_path.exists() else {}
+    arm_execution=ArmExecution(settings)  # Reject an invalid private route selection before touching the DB.
     app.config.update(V1_SETTINGS=settings,V1_MODE=os.environ.get('MOBOT_V1_MODE',settings.get('mode','HARDWARE')),
         V1_INTERNAL_NETWORKS=settings.get('internal_networks',['127.0.0.0/8','::1/128','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16']),
         V1_PUBLIC_RATE_LIMIT=settings.get('public_requests_per_minute',30),
@@ -36,7 +38,7 @@ def install(app):
         db.execute("INSERT OR IGNORE INTO V1_META VALUES('database_scope',?)",(scope,))
         row=db.execute("SELECT value FROM V1_META WHERE key='database_scope'").fetchone()
         require(row[0]==scope,'현재 모드와 DB 범위가 다릅니다.',409,'CONFLICT')
-    clients={device:SimDevice(device) for device in DEVICES} if mode=='SIMULATION' else {
+    clients={device:SimDevice(device,execution_mode=arm_execution.mode) for device in DEVICES} if mode=='SIMULATION' else {
         device:HttpDevice(device,config) for device,config in settings.get('devices',{}).items() if device in DEVICES
     }
     vision=PcVision(app,app.config['V1_MODE']=='SIMULATION')

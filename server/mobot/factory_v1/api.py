@@ -2,6 +2,7 @@ from flask import Blueprint,Response,jsonify
 from werkzeug.security import generate_password_hash
 from .common import *
 from .account_policy import ACCOUNT_DISPLAY_NAME_MAX,account_view
+from . import contracts
 
 
 def client_address():
@@ -370,12 +371,18 @@ def create_api():
             devices=engine().device_states(db)
             available=len(devices)==len(engine().required_devices) and all(d['online'] and d['state'] in ('IDLE','PAUSED') and d['active_command_id'] is None for d in devices)
             other_unknown=db.execute("SELECT 1 FROM V1_COMMANDS WHERE state IN('UNKNOWN','FAILED') AND command_id!=?",(command_id,)).fetchone()
+            # A taught route is one physical attempt per cycle. Its operator
+            # observation is audited, but fresh-cycle recovery is not approved
+            # here and must not silently become a same-cycle retry.
+            taught_assembly=(row['device_id']=='ARM' and row['action']=='ASSEMBLE'
+                            and contracts.is_taught(json.loads(row['params'])))
             resolved=False
             if available:
                 if data['observation']=='COMPLETED' and row['state']=='COMPLETED' and row['result_event_id']:
                     # Only an already received, typed device event may advance the stage.
                     resolved=True
-                elif data['observation']=='NOT_EXECUTED' and row['state'] in ('UNKNOWN','FAILED'):
+                elif (data['observation']=='NOT_EXECUTED' and row['state'] in ('UNKNOWN','FAILED')
+                      and not taught_assembly):
                     db.execute("UPDATE V1_COMMANDS SET state='STOPPED',updated_at=? WHERE command_id=?",(now(),command_id))
                     if row['action'] not in ('PAUSE','RESUME'):engine().queue(db,row['device_id'],row['cycle_id'],row['action'],json.loads(row['params']))
                     resolved=True

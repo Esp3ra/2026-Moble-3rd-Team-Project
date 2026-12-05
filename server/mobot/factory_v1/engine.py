@@ -2,6 +2,7 @@
 import threading
 from .common import *
 from . import contracts, placements
+from .arm_execution import ArmExecution
 
 TRANSITIONS={
  'DISPENSE':('DISPENSING','TO_ASSEMBLY','LINE','MOVE_TO_ASSEMBLY'),
@@ -22,6 +23,7 @@ class Engine:
 
     def __init__(self,app,clients,vision,clock=time.time):
         self.app,self.clients,self.vision,self.clock=app,clients,vision,clock
+        self.arm_execution=ArmExecution(app.config.get('V1_SETTINGS',{}))
         self.lock=threading.RLock()
         self.closed=threading.Event()
         self.worker=None
@@ -72,6 +74,10 @@ class Engine:
 
     def _hold(self,db,message,device=None,command_id=None):
         db.execute("UPDATE V1_PLANT SET state='RECOVERY_REQUIRED',updated_at=? WHERE id=1 AND state!='RECOVERY_REQUIRED'",(now(),))
+        # A successful device stop/resume does not resolve an interrupted assembly.
+        # Keep outstanding plant controls uncertain even if their remaining ACKs arrive later.
+        db.execute("""UPDATE V1_TICKETS SET state='UNKNOWN' WHERE state!='COMPLETED' AND request_id IN
+                      (SELECT ticket_id FROM V1_COMMANDS WHERE action IN ('PAUSE','RESUME') AND state!='COMPLETED')""")
         cycle=self.cycle(db)
         if command_id:
             command=db.execute('SELECT ticket_id FROM V1_COMMANDS WHERE command_id=?',(command_id,)).fetchone()
@@ -85,20 +91,38 @@ class Engine:
     def ready(self,db):
         if not set(self.required_devices)<=self.clients.keys():return False
         devices=self.device_states(db)
-        if not (contracts.valid_order(self.vision.part_order) and placements.supports_refresh(db)):
-            return False
         cameras=self.vision.ready()
-        required_cameras=('cam1','cam2','cam4',self.vision.inspection_camera or 'cam3')
+        if self.arm_execution.taught:
+            arm=next((d for d in devices if d['device_id']=='ARM'),{})
+            if contracts.TAUGHT_CAPABILITY not in arm.get('capabilities',[]):return False
+            # Fixed taught paths do not use CAM2 localization or CAM4 grip evidence.
+            # QR binding and independent final inspection remain mandatory.
+            required_cameras=('cam1',self.vision.inspection_camera or 'cam3')
+            assembly_ready=True
+        else:
+            if not (contracts.valid_order(self.vision.part_order) and placements.supports_refresh(db)):return False
+            required_cameras=('cam1','cam2','cam4',self.vision.inspection_camera or 'cam3')
+            assembly_ready=self.vision.assembly_ready()
         return (len(devices)==len(self.required_devices)
                 and all(d['online'] and d['state']=='IDLE' and d['mode']=='AUTO' for d in devices)
                 and all(cameras.get(c,False) for c in required_cameras)
-                and self.vision.assembly_ready() and self.vision.inspection_ready())
+                and assembly_ready and self.vision.inspection_ready())
 
     def start_next(self,db):
         plant=db.execute('SELECT * FROM V1_PLANT').fetchone()
         if not plant['auto_enabled'] or plant['state'] not in ('READY','RUNNING') or self.cycle(db) or not self.ready(db):return
         order=db.execute("SELECT * FROM V1_ORDERS WHERE factory_status='QUEUED' ORDER BY approval_seq LIMIT 1").fetchone()
         if not order:return
+        try:self.arm_execution.require_order(json.loads(order['spec']))
+        except Fault as error:
+            # No pallet, cycle or device command exists for this order yet.
+            # Stop automatic dispatch rather than requiring physical recovery
+            # with no command that the operator could reconcile.
+            db.execute("UPDATE V1_PLANT SET state='READY',auto_enabled=0,updated_at=? WHERE id=1",(now(),))
+            history(db,dict(order_id=order['order_id'],cycle_id=None,stage='READY'),
+                    'ORDER_ROUTE_UNAVAILABLE',error.body['message'],
+                    extra=dict(error=error.body,operator_action='주문을 취소하거나 검증된 경로 설정을 적용한 후 시작하세요.'))
+            return
         cycle=uid()
         db.execute("INSERT INTO V1_CYCLES(cycle_id,order_id,stage,created_at,updated_at,flow_version) VALUES(?,?,'DISPENSING',?,?,'0.3.0')",
                    (cycle,order['order_id'],now(),now()))
@@ -137,6 +161,8 @@ class Engine:
             action=data['action']
             if action=='START':
                 require(plant['state'] in ('READY','NOT_READY') and not cycle,'현재 공정에서 시작할 수 없습니다.',409,'BAD_TRANSITION')
+                order=db.execute("SELECT spec FROM V1_ORDERS WHERE factory_status='QUEUED' ORDER BY approval_seq LIMIT 1").fetchone()
+                if order:self.arm_execution.require_order(json.loads(order['spec']))
                 require(self.ready(db),'세 장비, 사용 중인 카메라, 검사 해상도와 보정을 확인하세요.',503,'DEVICE_UNAVAILABLE','QUERY_FIRST')
                 db.execute("UPDATE V1_PLANT SET state='READY',auto_enabled=1,action_request=?,updated_at=? WHERE id=1",(data['request_id'],now()))
                 db.execute("INSERT INTO V1_TICKETS VALUES(?,'PLANT','ACCEPTED',NULL,NULL)",(data['request_id'],))
@@ -212,6 +238,7 @@ class Engine:
         if kind=='ARM_PLACEMENT_REQUESTED':
             if (not cycle or cycle['cycle_id']!=event['cycle_id'] or cycle['stage']!='ASSEMBLING'
                     or command['action']!='ASSEMBLE' or command['state'] not in ('RUNNING','ACCEPTED')
+                    or contracts.is_taught(json.loads(command['params']))
                     or not placements.request_checkpoint(db,cycle,command,event)):
                 self._hold(db,'ARM 장착 순서 또는 명령 상태 불일치','ARM',command['command_id']);return False
             return True
@@ -221,15 +248,25 @@ class Engine:
         expected='PAUSE' if kind=='DEVICE_PAUSED' else 'RESUME' if kind=='DEVICE_RESUMED' else contracts.EVENT_RULES.get(kind,(None,None))[1]
         if command['action']!=expected or command['state'] in ('FAILED','STOPPED'):
             self._hold(db,'예상하지 않은 명령 완료 종류입니다.',event['device_id'],command['command_id']);return False
-        if command['state']=='COMPLETED':return True
-        if expected=='ASSEMBLE' and 'part_order' in json.loads(command['params']):
-            if not {1,2} <= placements.accepted_indices(db,command['command_id']):
+        if expected=='ASSEMBLE':
+            params=json.loads(command['params'])
+            taught=contracts.is_taught(params)
+            if taught != (kind==contracts.TAUGHT_COMPLETED):
+                self._hold(db,'ARM 실행 방식과 완료 증거가 다릅니다.','ARM',command['command_id']);return False
+            if taught:
+                if any(event['data'][key]!=params[key] for key in ('route_id','route_sha256')):
+                    self._hold(db,'티칭 완료 경로 버전이 명령과 다릅니다.','ARM',command['command_id']);return False
+            elif 'part_order' in params and not {1,2} <= placements.accepted_indices(db,command['command_id']):
                 self._hold(db,'부품 사이 CAM2 좌표 수락 이력이 부족합니다.','ARM',command['command_id']);return False
+        if command['state']=='COMPLETED':return True
         if expected in ('DELIVER','UNLOAD') and event['data']['destination']!=json.loads(command['params'])['destination']:
             self._hold(db,'배송 또는 하역 목적지가 다릅니다.',event['device_id'],command['command_id']);return False
         db.execute("UPDATE V1_COMMANDS SET state='COMPLETED',result_event_id=?,error=NULL,updated_at=? WHERE command_id=?",(event['event_id'],now(),command['command_id']))
         plant=db.execute('SELECT * FROM V1_PLANT').fetchone()
         if expected in ('PAUSE','RESUME'):
+            if plant['state']=='RECOVERY_REQUIRED':
+                db.execute("UPDATE V1_TICKETS SET state='UNKNOWN' WHERE request_id=?",(command['ticket_id'],))
+                return True
             pending=db.execute("SELECT 1 FROM V1_COMMANDS WHERE ticket_id=? AND state!='COMPLETED'",(command['ticket_id'],)).fetchone()
             if not pending:
                 state='PAUSED' if expected=='PAUSE' else ('RUNNING' if cycle else 'READY')
@@ -321,7 +358,11 @@ class Engine:
         qr['state']='BOUND'
         db.execute('UPDATE V1_CYCLES SET qr=?,qr_due=NULL WHERE cycle_id=?',(dump(qr),cycle['cycle_id']))
         self.stage(db,cycle,'ASSEMBLING')
-        self.job(db,cycle,'LOCATE')
+        if self.arm_execution.taught:
+            order=find_order(db,cycle['order_id'])
+            self.queue(db,'ARM',cycle['cycle_id'],'ASSEMBLE',self.arm_execution.params(json.loads(order['spec'])))
+        else:
+            self.job(db,cycle,'LOCATE')
         history(db,self.cycle(db),'QR_BOUND','IR1 정차 후 QR·주문·회차 배정 저장 완료',extra={'pallet_id':pallet})
 
     def vision_event(self,db,cycle,event):
@@ -376,7 +417,7 @@ class Engine:
             self.stage(db,cycle,'TO_PICKUP')
             self.queue(db,'LINE',cycle['cycle_id'],'MOVE_TO_PICKUP')
             message='검사 합격 저장 · IR2 이송 요청'
-        elif (self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1
+        elif (not self.arm_execution.taught and self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1
               and set(reasons)&{'PART_MISSING','WRONG_PART'} and 'QR_MISMATCH' not in reasons):
             # A single simulated rework demonstrates the correlation. Real rework has no approved command contract yet.
             self.stage(db,cycle,'ASSEMBLING')
@@ -510,6 +551,8 @@ class Engine:
             order=find_order(db,cycle['order_id'])
         try:
             payload=json.loads(job['payload'])
+            require(not (self.arm_execution.taught and job['action']=='LOCATE'),
+                    '이전 CAM2 작업을 티칭 회차로 재사용할 수 없습니다.',409,'RECONCILE_REQUIRED','OPERATOR')
             sample=None
             if self.app.config['V1_MODE']=='HARDWARE':
                 camera={'QR':'cam1','LOCATE':'cam2','INSPECT':self.vision.inspection_camera}[job['action']]
