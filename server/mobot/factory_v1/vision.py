@@ -207,9 +207,11 @@ class PcVision:
         return data
 
     def run_inspection(self,key,work):
-        """Runs work inline, or for the C# engine once in the background per vision job.
+        """Runs work inline, or for the C# engine once in the background per inspection attempt.
 
-        Returns INSPECTION_PENDING until that job's result is ready. A newer job discards older work.
+        The key identifies the attempt (job, PAUSE/RESUME generation and frame baseline). Returns
+        INSPECTION_PENDING until that attempt's result is ready. A different key discards older work,
+        so a result started before a pause is never returned for a later attempt.
         """
         if self.inspection_worker is None:return work()
         with self.lock:

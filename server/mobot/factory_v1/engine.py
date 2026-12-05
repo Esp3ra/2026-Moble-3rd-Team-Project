@@ -173,6 +173,7 @@ class Engine:
                 require(plant['state'] in ('READY','RUNNING','NOT_READY'),'정지 요청 중이거나 현장 복구가 필요합니다.',409,'BAD_TRANSITION')
                 pause_ids={device:self.queue(db,device,cycle_id,'PAUSE',ticket=data['request_id']) for device in self.required_devices}
                 db.execute("UPDATE V1_PLANT SET state='PAUSING',pause_ids=?,action_request=?,updated_at=? WHERE id=1",(dump(pause_ids),data['request_id'],now()))
+                self.restart_pending_inspections(db)
                 db.execute("INSERT INTO V1_TICKETS VALUES(?,'PLANT','ACCEPTED',?,NULL)",(data['request_id'],cycle_id))
             else:
                 require(plant['state']=='PAUSED','모든 장비의 정상 정지 확인 후에만 해제할 수 있습니다.',409,'BAD_TRANSITION')
@@ -272,6 +273,7 @@ class Engine:
             if not pending:
                 state='PAUSED' if expected=='PAUSE' else ('RUNNING' if cycle else 'READY')
                 db.execute('UPDATE V1_PLANT SET state=?,updated_at=? WHERE id=1',(state,now()))
+                if expected=='RESUME':self.restart_pending_inspections(db)
                 db.execute("UPDATE V1_TICKETS SET state='COMPLETED' WHERE request_id=?",(command['ticket_id'],))
                 if expected=='RESUME' and cycle and cycle['pending_event']:
                     self.advance(db,cycle,json.loads(cycle['pending_event']))
@@ -539,6 +541,19 @@ class Engine:
                     db.execute('UPDATE V1_DEVICES SET status=? WHERE device_id=?',(dump(status),device))
                     if self.cycle(db):self._hold(db,'장비 통신 단절 · 상태 확인 전 후속 명령 보류',device)
 
+    def restart_pending_inspections(self,db):
+        """Starts a new generation for pending inspections in the same transaction as PAUSE or RESUME.
+
+        Removing the frame baseline makes the next RUNNING tick capture a new one, so a frame taken before
+        the pause cannot be inspected again. The generation is part of the background-work key, so work
+        started earlier (even if no control tick saw the pause) can never be collected for this job.
+        """
+        for job in db.execute("SELECT job_id,payload FROM V1_VISION_JOBS WHERE state='PENDING' AND action='INSPECT'").fetchall():
+            payload=json.loads(job['payload'])
+            payload['generation']=payload.get('generation',0)+1
+            payload.pop('controller',None);payload.pop('after_frame',None)
+            db.execute('UPDATE V1_VISION_JOBS SET payload=? WHERE job_id=?',(dump(payload),job['job_id']))
+
     def run_vision_jobs(self):
         with transaction() as db:
             self.assert_owner(db)
@@ -592,7 +607,8 @@ class Engine:
                 return
             else:
                 # The C# engine finishes on a worker thread; later ticks collect the same job's result.
-                data=self.vision.run_inspection(job['job_id'],lambda:self.vision.inspect_product(
+                attempt=(job['job_id'],payload.get('generation',0),payload.get('after_frame'))
+                data=self.vision.run_inspection(attempt,lambda:self.vision.inspect_product(
                     cycle['cycle_id'],payload['inspection_id'],json.loads(order['spec']),cycle['pallet_id'],sample))
                 if data is INSPECTION_PENDING:return
                 kind='INSPECTION_CAPTURED' if data is not None else 'INSPECTION_UNAVAILABLE'
@@ -606,8 +622,7 @@ class Engine:
                         current=self.cycle(db)
                         state=db.execute('SELECT state FROM V1_PLANT WHERE id=1').fetchone()[0]
                         if current and current['inspection_id']==payload['inspection_id'] and state in ('PAUSING','PAUSED','RESUMING'):
-                            payload['after_frame']=time.monotonic()
-                            db.execute('UPDATE V1_VISION_JOBS SET payload=? WHERE job_id=?',(dump(payload),job['job_id']))
+                            self.restart_pending_inspections(db)
                             return
             with transaction() as db:db.execute("UPDATE V1_VISION_JOBS SET state='DONE' WHERE job_id=?",(job['job_id'],))
         except Exception:

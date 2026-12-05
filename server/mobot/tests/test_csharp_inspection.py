@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from pathlib import Path
 from threading import Event
@@ -349,9 +349,7 @@ class EngineFlowTests(unittest.TestCase):
         started = self.client.post("/api/v1/plant/actions", json={"request_id": uid(), "action": "START"}, headers=self.auth)
         self.assertEqual(started.status_code, 202, started.json)
         for _ in range(ticks):
-            self.now += .25
-            self.engine.tick()
-            time.sleep(0.002)  # Lets the inspection worker finish between control ticks.
+            self.step()
             if self.gate is not None and self.inspection_started.is_set():
                 break
             with closing(connect(self.path)) as db:
@@ -426,14 +424,227 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(json.loads(inspection["body"])["verdict"], "PASS")
         self.assertEqual(pickup, 1)
 
+    def step(self):
+        self.now += .25
+        self.engine.tick()
+        task = self.engine.vision.inspection_task
+        if task is not None and (self.gate is None or self.gate.is_set()):
+            wait([task[1]])  # explicit completion of the unblocked worker, no timing assumption
+
     def run_cycle_more(self, ticks=200):
         for _ in range(ticks):
-            self.now += .25
-            self.engine.tick()
-            time.sleep(0.002)
+            self.step()
             with closing(connect(self.path)) as db:
                 if db.execute("SELECT 1 FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone():
                     return
+
+
+class FakeMonotonic:
+    """Controls the frame clock used by the engine and vision; everything else uses the real time module."""
+
+    def __init__(self):
+        self.value = 1000.0
+
+    def monotonic(self):
+        return self.value
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class GatedInspector:
+    """CAM1 inspector double. Each call can be held open, so work started before a pause finishes late."""
+
+    def __init__(self):
+        self.calls = []
+        self.hold = True
+
+    def accepts_frame(self, frame):
+        return frame is not None
+
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec):
+        call = SimpleNamespace(frame_id=frame_id, inspection_id=inspection_id, started=Event(), release=Event(),
+                               finished=Event(), image_ref=uuid4().hex)
+        if not self.hold:
+            call.release.set()
+        self.calls.append(call)
+        call.started.set()
+        call.release.wait()
+        observations = {slot: seen(spec[key]) for slot, key in
+                        zip(("head", "left", "right"), ("target_head_id", "target_arm_l_id", "target_arm_r_id"))}
+        call.finished.set()
+        return dict(cycle_id=cycle_id, inspection_id=inspection_id, frame_id=frame_id, captured_at=captured_at,
+                    image_ref=call.image_ref, qr_read=qr_read, model_version="test-model",
+                    calibration_id="test-regions", **observations)
+
+
+class PauseResumeInspectionTests(unittest.TestCase):
+    """Real PAUSE/RESUME API and the HARDWARE frame path, with device, inspector, DB and clock doubles."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "test.sqlite3"
+        with patch.dict(os.environ, {"MOBOT_DB": str(self.path), "MOBOT_V1_MODE": "SIMULATION"}):
+            self.app = create_app()
+        self.app.config.update(V1_BACKGROUND=False)
+        self.engine = self.app.extensions["factory_v1"]
+        self.addCleanup(self.engine.close)
+        self.now = 100.
+        self.engine.clock = lambda: self.now
+        self.engine.clients = {device: SimDevice(device, clock=lambda: self.now) for device in ("LINE", "ARM", "AGV")}
+        with closing(connect(self.path)) as db, db:
+            db.execute("INSERT INTO ACCOUNTS(role_id,login_id,name,password_hash) VALUES(2,'admin','관리자',?)",
+                       (generate_password_hash("test"),))
+        self.client = self.app.test_client()
+        token = self.client.post("/api/v1/auth/login", json={"login_id": "admin", "password": "test"}).json["token"]
+        self.auth = {"Authorization": "Bearer " + token}
+        self.clock = FakeMonotonic()
+        for target in ("factory_v1.engine.time", "factory_v1.vision.time"):
+            patcher = patch(target, self.clock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.inspector = GatedInspector()
+        self.addCleanup(lambda: [call.release.set() for call in self.inspector.calls])
+        vision = self.engine.vision
+        vision.inspection_worker = ThreadPoolExecutor(max_workers=1)
+        vision.qr.read_now = lambda sample: {"pallet_id": None}
+        self.released = []
+        original_release = vision.release_image
+        vision.release_image = lambda ref: (self.released.append(ref), original_release(ref))
+        # The simulated cycle reaches the inspection; from the INSPECT job on, the HARDWARE frame path is used.
+        original_start = self.engine.start_inspection
+
+        def start_inspection(db, cycle, command_id):
+            original_start(db, cycle, command_id)
+            self.app.config["V1_MODE"] = "HARDWARE"
+            vision.simulation = False
+            vision.config.update(inspection_camera="cam1", auto_inspection=True, vision_profile_approved=True)
+            vision.inspection_engine = "CSHARP"
+            vision.auto_inspector = self.inspector
+
+        self.engine.start_inspection = start_inspection
+        self.engine.tick()
+
+    def tick(self, n=1):
+        for _ in range(n):
+            self.now += .25
+            self.engine.tick()
+
+    def frame(self, frame_id):
+        self.clock.value += 0.1
+        self.engine.vision.frames["cam1"] = (self.clock.value, np.zeros((1080, 1920, 3), dtype=np.uint8), frame_id, now())
+
+    def action(self, name):
+        response = self.client.post("/api/v1/plant/actions", json={"request_id": uid(), "action": name}, headers=self.auth)
+        self.assertEqual(response.status_code, 202, response.json)
+
+    def plant_state(self):
+        return self.client.get("/api/v1/plant", headers=self.auth).json["state"]
+
+    def tick_until_state(self, state):
+        for _ in range(40):
+            if self.plant_state() == state:
+                return
+            self.tick()
+        self.fail(f"plant did not reach {state}")
+
+    def db(self):
+        with closing(connect(self.path)) as db:
+            inspections = db.execute("SELECT * FROM V1_INSPECTIONS").fetchall()
+            pickups = db.execute("SELECT count(*) FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone()[0]
+            job = db.execute("SELECT * FROM V1_VISION_JOBS WHERE action='INSPECT' ORDER BY rowid DESC").fetchone()
+        return inspections, pickups, job
+
+    def start_inspection_before_pause(self):
+        order = dict(request_id=uid(), company="시험", phone="010-0000-0000", address="경기도 광주시",
+                     spec=SPEC, payment_method="card")
+        created = self.client.post("/api/v1/orders", json=order).json
+        self.client.post(f"/api/v1/orders/{created['order_id']}/accept", json={"request_id": uid()}, headers=self.auth)
+        self.action("START")
+        for _ in range(200):
+            self.tick()
+            if self.app.config["V1_MODE"] == "HARDWARE":
+                break
+        self.assertEqual(self.app.config["V1_MODE"], "HARDWARE")
+        self.tick()  # this controller records the INSPECT job's frame baseline
+        self.frame("BEFORE_PAUSE")
+        self.tick()  # the worker starts on BEFORE_PAUSE and stays blocked
+        self.assertEqual(len(self.inspector.calls), 1)
+        self.inspector.calls[0].started.wait()
+        inspections, pickups, job = self.db()
+        self.assertEqual((len(inspections), inspections[0]["body"], pickups, job["state"]), (1, None, 0, "PENDING"))
+        return inspections[0]["inspection_id"], self.inspector.calls[0]
+
+    def assert_no_verdict_or_transfer(self):
+        inspections, pickups, job = self.db()
+        self.assertEqual(len(inspections), 1)
+        self.assertIsNone(inspections[0]["body"])
+        self.assertIsNone(inspections[0]["image"])
+        self.assertEqual(pickups, 0)
+        self.assertEqual(job["state"], "PENDING")
+
+    def finish_after_resume(self, inspection_id, before):
+        self.inspector.hold = False
+        self.frame("AFTER_RESUME")
+        self.tick()  # starts the new attempt (a stale task is replaced, never collected)
+        current = self.inspector.calls[-1]
+        self.assertEqual(current.frame_id, "AFTER_RESUME")
+        current.finished.wait()
+        wait([self.engine.vision.inspection_task[1]])
+        self.tick()  # collects and records the new attempt
+        inspections, pickups, job = self.db()
+        self.assertEqual(len(inspections), 1)
+        row = inspections[0]
+        body, vision = json.loads(row["body"]), json.loads(row["vision"])
+        self.assertEqual((row["inspection_id"], body["verdict"], body["frame_id"]), (inspection_id, "PASS", "AFTER_RESUME"))
+        self.assertEqual((vision["inspection_id"], vision["image_ref"]), (inspection_id, current.image_ref))
+        self.assertIsNotNone(row["image"])
+        self.assertEqual((pickups, job["state"]), (1, "DONE"))
+        # Repeated ticks and a duplicate completion neither store again nor transfer again.
+        self.tick(10)
+        stale = self.engine.internal_event(row["cycle_id"], "INSPECTION_CAPTURED", vision)
+        self.engine.record(stale)
+        inspections, pickups, _ = self.db()
+        self.assertEqual((len(inspections), json.loads(inspections[0]["body"])["frame_id"], pickups), (1, "AFTER_RESUME", 1))
+        self.assertNotIn(before.image_ref, self.engine.vision.images)
+
+    def test_resume_requires_a_frame_captured_after_resuming(self):
+        inspection_id, before = self.start_inspection_before_pause()
+        self.action("PAUSE")
+        self.tick_until_state("PAUSED")  # control ticks keep running while the worker is blocked
+        self.action("RESUME")
+        self.tick_until_state("RUNNING")
+        # BEFORE_PAUSE is still younger than two seconds, but no frame arrived after resuming.
+        self.clock.value += 0.5
+        self.tick(5)
+        self.assertEqual(len(self.inspector.calls), 1)
+        self.assert_no_verdict_or_transfer()
+        # The discarded attempt finishes late: its result and photo are dropped.
+        before.release.set()
+        before.finished.wait()
+        self.tick(5)
+        self.assert_no_verdict_or_transfer()
+        self.assertIn(before.image_ref, self.released)
+        self.finish_after_resume(inspection_id, before)
+
+    def test_fast_pause_and_resume_without_a_vision_tick_cannot_reuse_earlier_work(self):
+        inspection_id, before = self.start_inspection_before_pause()
+        # Device events complete PAUSE and RESUME while the control loop never reaches the vision step.
+        with patch.object(self.engine, "run_vision_jobs"):
+            self.action("PAUSE")
+            self.tick_until_state("PAUSED")
+            before.release.set()  # the earlier attempt completes while held
+            before.finished.wait()
+            self.action("RESUME")
+            self.tick_until_state("RUNNING")
+        wait([self.engine.vision.inspection_task[1]])
+        self.clock.value += 0.5
+        self.tick(5)
+        self.assertEqual(len(self.inspector.calls), 1)
+        self.assert_no_verdict_or_transfer()
+        self.finish_after_resume(inspection_id, before)
+        self.assertIn(before.image_ref, self.released)
 
 
 if __name__ == "__main__":
