@@ -15,6 +15,7 @@ def run_serial(adapter):
             continue
         try:
             if adapter.serial is None:
+                adapter.recheck_link()
                 # SYNC arms the UNO watchdog. Wait for the authenticated server
                 # before opening the serial link, even if the Pi booted first.
                 if adapter.fault or not adapter.controller_recent():
@@ -40,6 +41,8 @@ def run_serial(adapter):
                 opened = adapter.clock()
 
             adapter.pump()
+            if adapter.fault and adapter.recheck_idle_transport:
+                raise OSError('Close idle transport before a fresh authenticated handshake')
             if not adapter.synced and adapter.clock() - opened > adapter.config["serial_response_timeout_seconds"]:
                 raise OSError("UNO v1 negotiation failed")
         except Exception:
