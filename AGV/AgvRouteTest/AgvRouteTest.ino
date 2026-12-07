@@ -2187,6 +2187,9 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.onEvent(onAgvWifiEvent);
   WiFi.setAutoReconnect(true);
+  if (!WiFi.setSleep(false)) {
+    Serial.println("AGV Wi-Fi power save disable failed");
+  }
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   serverReady = startControlServer();
 }
