@@ -196,8 +196,11 @@ static partial class Program
         public int Units, AccountGets;
         public Guid? DeletedArchive;
         public string? RoleAccount;
-        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage;
+        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory;
+        public string OrderStatus = "COMPLETED";
+        public Guid? ActiveCycle;
         public HttpStatusCode PhotoResponse = HttpStatusCode.OK;
+        public int PhotoReads;
         public TaskCompletionSource? HoldFirstPhoto;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -205,13 +208,24 @@ static partial class Program
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/api/v1/orders")
                 return Json(new OrderPageV1([new(Order.ToString(), new("H1", "L1", "R1"), "대역", "", "", 3, null,
-                    "COMPLETED", 1, Cycle.ToString(), "P-2", RecordedAt, RecordedAt)], null));
+                    OrderStatus, 1, Cycle.ToString(), "P-2", RecordedAt, RecordedAt)], null));
+            if (path == "/api/v1/plant" && ActiveCycle is { } active)
+                return Json(new PlantV1("RUNNING", "INSPECTING", active.ToString(), [],
+                    new() { ["cam1"] = false, ["cam2"] = false, ["cam3"] = false, ["cam4"] = false }, RecordedAt, null));
             if (path == $"/api/v1/orders/{Order}/history")
-                return Json(new HistoryPageV1([
+            {
+                var events = new List<HistoryV1>
+                {
                     new(secondRecord.ToString(), Order.ToString(), Cycle.ToString(), null, Second.ToString(),
                         RecordedAt.AddSeconds(1), "INSPECTING", "INSPECTION_PASS", "재검사 통과"),
                     new(firstRecord.ToString(), Order.ToString(), Cycle.ToString(), null, First.ToString(),
-                        RecordedAt, "INSPECTING", "INSPECTION_PART_MISSING", "초회 부품 누락")], null));
+                        RecordedAt, "INSPECTING", "INSPECTION_PART_MISSING", "초회 부품 누락")
+                };
+                if (ReferenceOnlyHistory)
+                    events.Insert(0, new(Guid.NewGuid().ToString(), Order.ToString(), Cycle.ToString(),
+                        Rework.ToString(), First.ToString(), RecordedAt.AddSeconds(2), "INSPECTING", "REWORK_REQUESTED", "이전 검사를 참조하는 재작업 요청"));
+                return Json(new HistoryPageV1(events, null));
+            }
             if (path.StartsWith("/api/v1/inspections/"))
             {
                 var id = Guid.Parse(path.Split('/')[4]);
@@ -226,6 +240,7 @@ static partial class Program
                         noImage ? null : RecordedAt, null, noImage ? null : $"frame-{id}",
                         hasArchive ? archive.ToString() : null, first ? 1 : 2,
                         first ? null : First.ToString(), first ? null : Rework.ToString()));
+                PhotoReads++;
                 if (first && HoldFirstPhoto is { } gate)
                 {
                     HoldFirstPhoto = null;

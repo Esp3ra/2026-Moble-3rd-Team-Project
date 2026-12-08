@@ -662,6 +662,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         NotifyReconcile();
         Notify(nameof(CanViewImage));
         Notify(nameof(CanDeleteImage));
+        Notify(nameof(InspectionContext));
         NotifyAccounts();
     }
     public event PropertyChangedEventHandler? PropertyChanged;

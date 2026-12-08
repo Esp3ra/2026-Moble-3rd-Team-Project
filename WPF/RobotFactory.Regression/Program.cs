@@ -12,14 +12,25 @@ using RobotFactory.Admin.ViewModels;
 static partial class Program
 {
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         var dispatcher=Dispatcher.CurrentDispatcher;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         var exit=0;
         dispatcher.BeginInvoke(async()=>
         {
-            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunReviewFixes();await RunLayout();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress, order history, resilience, inspection management and review fixes passed (mock HTTP, no hardware).");}
+            try
+            {
+                if (args is ["--cameras-inspection"])
+                    await RunCameraInspection();
+                else
+                {
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunLayout();
+                }
+                Console.WriteLine(args is ["--cameras-inspection"]
+                    ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."
+                    : "WPF regression: dashboard, cameras/inspection, QR ROI, video mapping, history, resilience, permissions and layout passed (mock HTTP/JPEG, no hardware).");
+            }
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
             finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
         });

@@ -1,13 +1,12 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using RobotFactory.Admin.ViewModels;
 namespace RobotFactory.Admin.Views;
 public partial class DashboardView:UserControl
 {
  private Window? qrRoiWindow;
- private Window? inspectionPhotoWindow;
+ private InspectionPhotoWindow? inspectionPhotoWindow;
  private QrRoiViewModel? qrViewer;
  private DashboardViewModel? activeDashboard;
  public DashboardView()
@@ -100,57 +99,14 @@ public partial class DashboardView:UserControl
  private async void Reconcile_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.ReconcileAsync();}
  private async void Image_Click(object sender, RoutedEventArgs e)
  {
-  if (ActivatePanel(inspectionPhotoWindow) || Model is not { } model ||
+  if (ActivatePanel(inspectionPhotoWindow) || activeDashboard is not { HasSession: true } model ||
       await model.InspectionImageAsync() is not { } photo ||
-      !IsLoaded || !ReferenceEquals(activeDashboard, model) || !model.HasSession ||
+      !IsLoaded || !ReferenceEquals(activeDashboard, model) || !model.IsCurrentInspectionPhoto(photo) ||
       ActivatePanel(inspectionPhotoWindow)) return;
-  var image = new Image { Source = photo.Image, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
-  var scroll = new ScrollViewer
-  {
-   Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-   VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-  };
-  var zoom = new Slider { Minimum = 0.5, Maximum = 4, Value = 1, Width = 150, VerticalAlignment = VerticalAlignment.Center };
-  System.Windows.Automation.AutomationProperties.SetName(zoom, "사진 확대 비율");
-  var zoomLabel = new TextBlock { Width = 50, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-  var fitButton = new Button { Content = "화면 맞춤" };
-  var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
-  controls.Children.Add(zoom);
-  controls.Children.Add(zoomLabel);
-  controls.Children.Add(fitButton);
-
-  void UpdateImage()
-  {
-   if (scroll.ActualWidth <= 0 || scroll.ActualHeight <= 0) return;
-   var fit = Math.Min(Math.Max(1, scroll.ActualWidth - 20) / photo.Image.PixelWidth,
-       Math.Max(1, scroll.ActualHeight - 20) / photo.Image.PixelHeight);
-   image.Width = photo.Image.PixelWidth * fit * zoom.Value;
-   image.Height = photo.Image.PixelHeight * fit * zoom.Value;
-   zoomLabel.Text = $"{zoom.Value:P0}";
-  }
-
-  fitButton.Click += (_, _) => { zoom.Value = 1; scroll.ScrollToTop(); scroll.ScrollToLeftEnd(); };
-  zoom.ValueChanged += (_, _) => UpdateImage();
-  scroll.SizeChanged += (_, _) => UpdateImage();
-  var panel = new DockPanel { Margin = new Thickness(12) };
-  var details = new TextBlock { Text = photo.Details, TextWrapping = TextWrapping.Wrap };
-  DockPanel.SetDock(details, Dock.Top);
-  DockPanel.SetDock(controls, Dock.Bottom);
-  panel.Children.Add(details);
-  panel.Children.Add(controls);
-  panel.Children.Add(scroll);
-  var window = new Window
-  {
-   Title = "보관 검사 사진", Width = 860, Height = 700, Owner = Window.GetWindow(this),
-   WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel
-  };
+  var window = new InspectionPhotoWindow(photo, model) { Owner = Window.GetWindow(this) };
   inspectionPhotoWindow = window;
-  try { window.ShowDialog(); }
-  finally
-  {
-   inspectionPhotoWindow = null;
-   window.Content = null;
-  }
+  window.Closed += (_, _) => inspectionPhotoWindow = null;
+  window.ShowDialog();
  }
 
  private async void DeleteImage_Click(object sender, RoutedEventArgs e)

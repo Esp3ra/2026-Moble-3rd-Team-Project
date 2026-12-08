@@ -276,6 +276,7 @@
       <TextBlock Text="작업자 안내" Style="{StaticResource Heading}" />
       <GroupBox Header="선택 주문 검사 결과">
        <StackPanel Margin="10">
+        <TextBlock x:Name="OperatorInspectionContext" Text="{Binding InspectionContext}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6" />
         <TextBlock Text="{Binding InspectionStatus}" FontSize="12" />
         <TextBlock Text="{Binding InspectionSummary}" FontWeight="SemiBold" />
         <TextBlock Text="{Binding InspectionPhotoStatus}" FontSize="12" Margin="0,6" />
@@ -326,6 +327,7 @@
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="12">
        <TextBlock Text="선택 주문 검사" Style="{StaticResource Heading}" />
+       <TextBlock x:Name="ManagementInspectionContext" Text="{Binding InspectionContext}" TextWrapping="Wrap" FontSize="12" />
        <ComboBox x:Name="InspectionPicker" ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}" AutomationProperties.Name="검사 선택" DisplayMemberPath="Label" Margin="0,4,0,8" FontSize="12" />
        <TextBlock Text="{Binding InspectionStatus}" TextWrapping="Wrap" FontSize="12" />
        <TextBlock Text="{Binding InspectionSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
