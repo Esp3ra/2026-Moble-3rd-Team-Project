@@ -23,7 +23,7 @@ public sealed record InspectionChoice(InspectionSelection Target, DateTimeOffset
 }
 
 public sealed record InspectionArchiveTarget(InspectionSelection Inspection, Guid ArchiveId);
-public sealed record ArchivedInspectionPhoto(BitmapSource Image, string Details);
+public sealed record ArchivedInspectionPhoto(BitmapSource Image, string Details, InspectionArchiveTarget Target);
 
 public sealed partial class DashboardViewModel
 {
@@ -61,6 +61,21 @@ public sealed partial class DashboardViewModel
     }
 
     public string InspectionStatus => inspectionStatus;
+    public string InspectionContext
+    {
+        get
+        {
+            if (selected is null) return "검사를 볼 주문을 선택하세요.";
+            if (inspectionTarget is not { } target)
+                return selected.CycleId is null ? "선택 주문 · 검사 회차 미배정" : "선택 주문 · 검사 기록 대기";
+            var scope = selected.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED"
+                ? "선택 주문 · 완료 회차 이력"
+                : !plantFresh ? "선택 주문 · 진행 회차 확인 불가"
+                : Guid.TryParse(Plant?.CycleId, out var live) && live == target.CycleId
+                    ? "선택 주문 · 현재 진행 회차" : "선택 주문 · 현재 공정과 다른 회차";
+            return InspectionChoices.FirstOrDefault()?.Target == target ? scope : scope + " · 이전 검사 선택";
+        }
+    }
     public string InspectionPhotoStatus => photoStatus ?? (Inspection switch
     {
         null => "",
@@ -75,19 +90,26 @@ public sealed partial class DashboardViewModel
         Detail("이전 검사 ID", result.PreviousInspectionId), Detail("재작업 명령 ID", result.ReworkCommandId)
     }.OfType<string>());
     public bool CanViewImage => connected && GetInspectionArchive() is not null;
-    public bool CanDeleteImage => CanAdminister && GetInspectionArchive() is not null &&
-        selected?.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED";
+    public bool CanDeleteImage => CanAdminister && GetInspectionArchive() is { } target && HasClosedInspectionOrder(target);
+
+    private bool HasClosedInspectionOrder(InspectionArchiveTarget target) => loadedOrders.Any(order =>
+        Guid.TryParse(order.OrderId, out var id) && id == target.Inspection.OrderId &&
+        Guid.TryParse(order.CycleId, out var cycle) && cycle == target.Inspection.CycleId &&
+        order.FactoryStatus is "COMPLETED" or "ERROR_DELIVERED");
 
     private InspectionArchiveTarget? GetInspectionArchive() =>
         inspectionTarget is { } target && Inspection is { ImageRef: not null } data &&
         Guid.TryParse(data.ArchiveId, out var archive) ? new(target, archive) : null;
 
     public InspectionArchiveTarget? GetInspectionDeletionTarget() => CanDeleteImage ? GetInspectionArchive() : null;
+    public bool IsCurrentInspectionPhoto(ArchivedInspectionPhoto photo) =>
+        CanViewImage && GetInspectionArchive() == photo.Target;
 
     private void NotifyInspection()
     {
         Notify(nameof(SelectedInspectionChoice));
         Notify(nameof(InspectionStatus));
+        Notify(nameof(InspectionContext));
         Notify(nameof(InspectionPhotoStatus));
         Notify(nameof(InspectionDetails));
         Notify(nameof(Inspection));
@@ -118,7 +140,10 @@ public sealed partial class DashboardViewModel
         var choices = new List<InspectionChoice>();
         foreach (var row in rows)
         {
-            if (row.Kind == "INSPECTION_WHILE_HELD" || !Guid.TryParse(row.OrderId, out var order) || !Guid.TryParse(row.CycleId, out var cycle) ||
+            // Rework points to the preceding attempt; recovery records may still
+            // be the only retained link to a historical inspection.
+            if (row.Kind is "INSPECTION_WHILE_HELD" or "REWORK_REQUESTED" ||
+                !Guid.TryParse(row.OrderId, out var order) || !Guid.TryParse(row.CycleId, out var cycle) ||
                 !Guid.TryParse(row.InspectionId, out var inspection)) continue;
             choices.Add(new(new(order, cycle, inspection), row.RecordedAt, row.Message));
         }
@@ -131,6 +156,9 @@ public sealed partial class DashboardViewModel
         else
             Notify(nameof(SelectedInspectionChoice));
     }
+
+    private static bool IsInspectionVerdict(HistoryV1 row) => row.Kind is
+        "INSPECTION_PASS" or "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" or "INSPECTION_INDETERMINATE";
 
     private async Task ReadChosenInspectionAsync()
     {
@@ -210,7 +238,7 @@ public sealed partial class DashboardViewModel
                 .ThenByDescending(row => row.RecordId, StringComparer.Ordinal)
                 .FirstOrDefault(row => row.CycleId == cycleId &&
                     (row.Kind == "REWORK_REQUESTED" ||
-                     ((row.Kind is "INSPECTION_PASS" or "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" or "INSPECTION_INDETERMINATE") &&
+                     (IsInspectionVerdict(row) &&
                       Guid.TryParse(row.InspectionId, out _))));
             // REWORK_REQUESTED references the previous attempt. It is a boundary, not a verdict.
             if (row?.Kind == "REWORK_REQUESTED")
@@ -253,7 +281,7 @@ public sealed partial class DashboardViewModel
             var image = await Task.Run(() => DecodeInspectionPhoto(bytes), ct);
             if (!IsCurrent()) return null;
             photoStatus = null;
-            return new(image, details);
+            return new(image, details, target);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
@@ -289,7 +317,7 @@ public sealed partial class DashboardViewModel
 
     public Task DeleteImageAsync(InspectionArchiveTarget target)
     {
-        if (!CanAdminister) return Task.CompletedTask;
+        if (!CanAdminister || !HasClosedInspectionOrder(target)) return Task.CompletedTask;
         return ActAsync($"delete:{target.ArchiveId:D}", async (id, ct) =>
         {
             var response = await api.RequestAsync<ArchiveDeleteV1>(new Uri(ServerAddress), AdminToken,
