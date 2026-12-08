@@ -1,0 +1,226 @@
+"""Runs the Windows C# YOLO inspector on a CAM1 frame that the server already owns.
+
+The inspector never opens a camera. One server-pinned frame is written to a private
+temporary folder, RobotCamera.exe evaluates it against the taught head/left/right regions,
+and the JSON result is converted into the existing VisionInspection contract.
+"""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Lock
+from uuid import uuid4
+
+import cv2
+import numpy as np
+
+
+SLOTS = ("head", "left", "right")
+SPEC_KEYS = ("target_head_id", "target_arm_l_id", "target_arm_r_id")
+SLOT_CODES = {"head": ("H1", "H2"), "left": ("L1", "L2", "L3"), "right": ("R1", "R2", "R3")}
+ALL_CODES = frozenset(code for codes in SLOT_CODES.values() for code in codes)
+ROTATIONS = (0, 90, 180, 270)
+PROFILE_NAME = "yolo-regions.json"
+DEFAULT_TIMEOUT_SECONDS = 15.0
+BELOW_NORMAL_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class InspectorError(RuntimeError):
+    """The C# inspector could not produce a trustworthy observation."""
+
+
+def display_to_raw(region, rotation):
+    """Converts a region marked on the clockwise-rotated view into source-frame coordinates."""
+    left, top, right, bottom = region
+    return {
+        0: [left, top, right, bottom],
+        90: [top, 1 - right, bottom, 1 - left],
+        180: [1 - right, 1 - bottom, 1 - left, 1 - top],
+        270: [1 - bottom, left, 1 - top, right],
+    }[rotation]
+
+
+def _number(value):
+    return type(value) in (int, float) and np.isfinite(value)
+
+
+def load_profile(path):
+    """Reads the taught regions. Returns (raw regions, frame size or None, calibration id).
+
+    Accepted formats:
+    - {"camera_id":"CAM1","coordinate_space":"RAW_NORMALIZED_LTRB","frame_size":[w,h],"regions":[...]}
+      written by `RobotCamera.exe --edit-regions` and the mixed trial.
+    - {"rotation":R,"regions":[...]} older exports whose regions follow the rotated display.
+    QR ROI files use another format and are rejected.
+    """
+    contents = Path(path).read_bytes()
+    data = json.loads(contents.decode("utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("regions"), list):
+        raise ValueError("검사 영역 파일에 regions 목록이 필요합니다.")
+    if "coordinate_space" in data:
+        size = data.get("frame_size")
+        if (data.get("camera_id") != "CAM1" or data["coordinate_space"] != "RAW_NORMALIZED_LTRB" or "rotation" in data
+                or not isinstance(size, list) or len(size) != 2 or any(type(side) is not int or side <= 0 for side in size)):
+            raise ValueError("검사 영역은 회전 전 CAM1 원본 좌표여야 합니다.")
+        frame_size, rotation = tuple(size), 0
+        if data.get("slots", list(SLOTS)) != list(SLOTS):
+            raise ValueError("검사 영역 순서는 머리·왼팔·오른팔이어야 합니다.")
+    else:
+        frame_size, rotation = None, data.get("rotation", 0)
+    if type(rotation) is not int or rotation not in ROTATIONS or len(data["regions"]) != 3:
+        raise ValueError("검사 영역 3개와 회전값을 확인하세요.")
+    raw = []
+    for region in data["regions"]:
+        if not isinstance(region, list) or len(region) != 4 or not all(_number(v) for v in region):
+            raise ValueError("검사 영역은 [left, top, right, bottom] 숫자 4개여야 합니다.")
+        left, top, right, bottom = region
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+            raise ValueError("검사 영역은 영상 안의 정규화 좌표여야 합니다.")
+        box = display_to_raw(region, rotation)
+        if any(box[0] < other[2] and other[0] < box[2] and box[1] < other[3] and other[1] < box[3] for other in raw):
+            raise ValueError("검사 영역은 서로 겹칠 수 없습니다.")
+        raw.append([float(v) for v in box])
+    return raw, frame_size, "yolo-regions:" + sha256(contents).hexdigest()[:32]
+
+
+def _file_digest(path):
+    digest = sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class CSharpInspector:
+    """Same interface as AutomaticInspector: accepts_frame() and inspect_product()."""
+
+    @classmethod
+    def from_settings(cls, folder, settings, server_root):
+        options = settings.get("csharp_inspector") or {}
+        default = Path(server_root) / "assembly_vision/windows_inspector/bin/Release/net48/win-x64/RobotCamera.exe"
+        executable = Path(options.get("executable") or default)
+        timeout = options.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
+        return cls(executable, Path(folder) / PROFILE_NAME, settings.get("inspection_rotation", 0), timeout)
+
+    def __init__(self, executable, profile_path, rotation=0, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, runner=subprocess.run):
+        if type(rotation) is not int or rotation not in ROTATIONS:
+            raise ValueError("검사 영상의 시계 방향 회전은 0, 90, 180, 270으로 지정하세요.")
+        if not _number(timeout_seconds) or not 1 <= timeout_seconds <= 60:
+            raise ValueError("C# 검사 제한 시간은 1~60초로 지정하세요.")
+        self.executable, self.profile_path = Path(executable), Path(profile_path)
+        self.model = self.executable.parent / "model/best.onnx"
+        self.classes = self.executable.parent / "model/classes.txt"
+        self.rotation, self.timeout, self.runner = rotation, float(timeout_seconds), runner
+        self.lock = Lock()
+        self._model_version = None
+        self._profile = None
+
+    def files_ready(self):
+        return all(path.is_file() for path in (self.executable, self.model, self.classes))
+
+    def profile(self):
+        # Readiness is polled by the control loop; reread the small file only when it changes.
+        stat = self.profile_path.stat()
+        key = (stat.st_mtime_ns, stat.st_size)
+        if self._profile is None or self._profile[0] != key:
+            self._profile = (key, load_profile(self.profile_path))
+        return self._profile[1]
+
+    def accepts_frame(self, frame):
+        if not self.files_ready() or frame is None or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
+            return False
+        try:
+            _, size, _ = self.profile()
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+        return size is None or size == (frame.shape[1], frame.shape[0])
+
+    @property
+    def model_version(self):
+        if self._model_version is None:
+            self._model_version = "onnx-sha256:" + _file_digest(self.model)[:32]
+        return self._model_version
+
+    def _run(self, frame, regions, expected):
+        with TemporaryDirectory(prefix="mobot-cam1-inspect-") as folder:
+            root = Path(folder)
+            photo, profile = root / "frame.png", root / "regions.json"
+            ok, encoded = cv2.imencode(".png", frame)
+            if not ok:
+                raise InspectorError("검사 프레임을 저장하지 못했습니다.")
+            photo.write_bytes(encoded.tobytes())
+            profile.write_text(json.dumps(regions), encoding="ascii")
+            arguments = [str(self.executable), "--inspect-images", str(profile), *expected, str(photo),
+                         "--rotate", str(self.rotation)]
+            try:
+                result = self.runner(arguments, cwd=str(self.executable.parent), capture_output=True,
+                                     timeout=self.timeout, check=False,
+                                     creationflags=BELOW_NORMAL_PRIORITY | NO_WINDOW if os.name == "nt" else 0)
+            except subprocess.TimeoutExpired as error:
+                raise InspectorError(f"C# 검사기가 {self.timeout:g}초 안에 끝나지 않았습니다.") from error
+            except OSError as error:
+                raise InspectorError("C# 검사기를 실행하지 못했습니다.") from error
+        if result.returncode != 0:
+            detail = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            raise InspectorError("C# 검사기 오류: " + (detail[0][:200] if detail else f"종료 코드 {result.returncode}"))
+        try:
+            return json.loads((result.stdout or b"").decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise InspectorError("C# 검사기 출력이 JSON이 아닙니다.") from error
+
+    def _observations(self, data, expected, frame):
+        if not isinstance(data, dict):
+            raise InspectorError("C# 검사 결과 형식이 다릅니다.")
+        if data.get("frame_count") != 1 or data.get("expected") != dict(zip(SLOTS, expected)):
+            raise InspectorError("다른 프레임 또는 주문의 C# 검사 결과입니다.")
+        if data.get("frame_size") != [frame.shape[1], frame.shape[0]] or data.get("rotation") != self.rotation:
+            raise InspectorError("C# 검사 프레임 크기·회전이 서버 프레임과 다릅니다.")
+        rows = data.get("observations")
+        if not isinstance(rows, dict) or set(rows) != set(SLOTS):
+            raise InspectorError("머리·왼팔·오른팔 관측이 모두 필요합니다.")
+        observations = {}
+        for slot in SLOTS:
+            row = rows[slot]
+            if not isinstance(row, dict):
+                raise InspectorError("관측 형식이 다릅니다.")
+            kind, code, confidence = row.get("observation"), row.get("observed_id"), row.get("confidence")
+            if kind == "SEEN":
+                # The observed label stays as detected, even when it differs from the order.
+                if code not in ALL_CODES or not _number(confidence) or not 0 <= confidence <= 1:
+                    raise InspectorError("검출 라벨 또는 신뢰도가 잘못됐습니다.")
+            elif kind == "UNKNOWN":
+                if code is not None or confidence is not None:
+                    raise InspectorError("미확정 관측에는 라벨을 넣을 수 없습니다.")
+            elif kind == "MISSING":
+                # A single frame cannot satisfy the three-frame empty-region evidence.
+                raise InspectorError("한 프레임에서는 부품 누락을 확정할 수 없습니다.")
+            else:
+                raise InspectorError("관측 분류가 잘못됐습니다.")
+            observations[slot] = {"observation": kind, "observed_id": code,
+                                  "confidence": None if confidence is None else round(float(confidence), 4)}
+        return observations
+
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec):
+        expected = [spec[key] for key in SPEC_KEYS]
+        if any(code not in SLOT_CODES[slot] for slot, code in zip(SLOTS, expected)):
+            raise InspectorError("주문 부품 코드를 확인하세요.")
+        if not self.files_ready():
+            raise InspectorError("RobotCamera.exe 또는 model\\best.onnx·classes.txt가 없습니다.")
+        regions, size, calibration_id = self.profile()
+        if frame is None or (size is not None and size != (frame.shape[1], frame.shape[0])):
+            raise InspectorError("CAM1 해상도가 검사 영역 기준과 다릅니다. 영역을 다시 지정하세요.")
+        if not self.lock.acquire(timeout=1):
+            raise InspectorError("다른 C# 검사가 실행 중입니다.")
+        try:
+            data = self._run(frame, regions, expected)
+        finally:
+            self.lock.release()
+        return {
+            "cycle_id": cycle_id, "inspection_id": inspection_id, "frame_id": frame_id,
+            "captured_at": captured_at, "image_ref": uuid4().hex, "qr_read": qr_read,
+            "model_version": self.model_version, "calibration_id": calibration_id,
+            **self._observations(data, expected, frame),
+        }
