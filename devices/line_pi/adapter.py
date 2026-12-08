@@ -24,6 +24,7 @@ class LineAdapter:
         self.config,self.clock=config,clock
         self.lock=threading.RLock();self.stop=threading.Event();self.serial=None
         self.buffer=bytearray();self.discard=False;self.synced=False;self.fault=False
+        self.recheck_idle_transport=False
         self.last_rx=0.;self.last_ping=0.;self.last_query=0.
         self.last_controller=None
         self.sid=secrets.randbelow(2**32-1)+1;self.boot=uid()
@@ -59,6 +60,28 @@ class LineAdapter:
         with self.lock:
             return self.last_controller is not None and self.clock()-self.last_controller <= self.config['controller_timeout_seconds']
 
+    def idle_for_link_recheck(self):
+        """A completed IR1/dispense still belongs to an unfinished physical cycle."""
+        with self.lock:
+            if self.paused or self.db.execute("SELECT 1 FROM commands WHERE state!='COMPLETED' LIMIT 1").fetchone():
+                return False
+            last=self.db.execute("""SELECT json_extract(body,'$.action') FROM commands
+                WHERE json_extract(body,'$.action') IN ('DISPENSE','MOVE_TO_ASSEMBLY','MOVE_TO_PICKUP')
+                ORDER BY seq DESC LIMIT 1""").fetchone()
+            return last is None or last[0]=='MOVE_TO_PICKUP'
+
+    def recheck_link(self):
+        """Only the serial worker may begin a fresh idle handshake after authenticated contact."""
+        with self.transaction() as db:
+            if (not self.fault or not self.recheck_idle_transport or self.serial is not None
+                    or not self.controller_recent() or not self.configured() or not self.idle_for_link_recheck()):
+                return False
+            self.fault=False;self.synced=False;self.recheck_idle_transport=False
+            self.sid=secrets.randbelow(2**32-1)+1;self.boot=uid()
+            db.execute('INSERT INTO audit VALUES(?,?,?,?)',
+                       (uid(),'IDLE_LINK_RECHECK','Authenticated controller returned; fresh USB handshake required.',now()))
+            return True
+
     @staticmethod
     def result(row):
         body=json.loads(row['body'])
@@ -78,6 +101,13 @@ class LineAdapter:
 
     def uncertain(self,message):
         with self.transaction() as db:
+            transport_error=message in (
+                'Main controller lease expired; UNO watchdog must stop outputs.',
+                'Serial disconnected or negotiation failed; inspect outputs before recovery.')
+            if not transport_error:
+                self.recheck_idle_transport=False
+            elif not self.fault:
+                self.recheck_idle_transport=self.idle_for_link_recheck()
             self.fault=True;self.synced=False
             rows=db.execute("SELECT * FROM commands WHERE state IN('ACCEPTED','RUNNING')").fetchall()
             for row in rows:self._failed(db,row,message,unknown=True)
@@ -156,6 +186,8 @@ class LineAdapter:
                     self.uncertain('UNO rebooted or renegotiated; do not repeat physical motion.')
                     self.boot=uid();self.sid=secrets.randbelow(2**32-1)+1
                 self.write(f'V1 SYNC {self.sid}');return
+            if line.startswith('READY '):
+                self.uncertain('UNO protocol fault: unsupported READY version');return
             if line==f'V1 OK {self.sid}':self.synced=True;self.last_rx=self.clock();return
             if line==f'V1 ALIVE {self.sid}':self.last_rx=self.clock();return
             if line.startswith('ERR '):self.uncertain('UNO protocol fault: '+line[4:]);return

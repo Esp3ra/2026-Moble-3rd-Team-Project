@@ -9,7 +9,7 @@ from waitress import create_server
 from orders import BANKS, CARD_ISSUERS, HEAD_CODES, LEFT_CODES, RIGHT_CODES
 from factory_v1.runtime import install
 from server_paths import instance_directory
-from device_connections import start_transports
+from device_connections import start_transports, start_local_agv
 
 
 ROOT = Path(__file__).resolve().parent
@@ -182,7 +182,8 @@ def main():
     try:
         app = create_app()
         settings = app.config['V1_SETTINGS'].get('devices', {}) if app.config['V1_MODE']=='HARDWARE' else {}
-        with start_transports(settings):
+        settings_path = Path(app.config['ORDER_DB']).parent / 'factory-v1.json'
+        with start_transports(settings), start_local_agv(settings, settings_path):
             app.extensions['mobot_start']()
             print(f"MOBOT  http://{host}:{port}", flush=True)
             server.run()

@@ -68,11 +68,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public PlantV1? Plant {get;private set;}
     public InspectionV1? Inspection {get;private set;}
     public ImageSource? Cam1 {get;private set;}
-    public ImageSource? Cam2 {get;private set;}
     public ImageSource? Cam3 {get;private set;}
     public ImageSource? Cam4 {get;private set;}
     public string Cam1Status {get;private set;}="카메라 연결 대기";
-    public string Cam2Status {get;private set;}="카메라 연결 대기";
     public string Cam3Status {get;private set;}="카메라 연결 대기";
     public string Cam4Status {get;private set;}="카메라 연결 대기";
     public bool CameraTabVisible {get;set;}=true;
@@ -85,7 +83,6 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public string StartButtonText => IsConveyorTrial ? "처음부터 시작" : "자동 운전 시작";
     public string QrPanelTitle => "CAM 01 · QR 판독 ROI";
     private const string QrLocation = "CAM1 QR";
-    public string AssemblyCameraTitle=>"CAM 02 · 조립 위치 보정";
     public string QrCameraTitle=>$"CAM 01 · 전체 영상 · {qrDisplayFps:0} fps · 90°";
     public string InspectionCameraTitle=>"CAM 03 · YOLO 검사 영상";
     public string ProcessCaption => IsConveyorTrial ?
@@ -272,7 +269,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         Stop();AdminToken="";Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
         ClearOrderHistorySession();
-        Cam1=Cam2=Cam3=Cam4=null;Cam1Status=Cam2Status=Cam3Status=Cam4Status="카메라 연결 대기";
+        Cam1=Cam3=Cam4=null;Cam1Status=Cam3Status=Cam4Status="카메라 연결 대기";
         Plant=null;ticketId=null;lastConnectedTime=null;requestIds.Clear();NotifyAll();
     }
     private static void Replace<T>(ObservableCollection<T> target,IEnumerable<T> values)
@@ -434,7 +431,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         try
         {
             var server=new Uri(ServerAddress);
-            var cameras=new[]{"cam1","cam2","cam3","cam4"};
+            // CAM2 is not used on this line.
+            var cameras=new[]{"cam1","cam3","cam4"};
             bool unauthorized=false;
 
             static ImageSource? Decode(byte[] bytes)
@@ -494,9 +492,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             }
 
             ApplyCamera(0,nameof(Cam1),nameof(Cam1Status),v=>Cam1=v,()=>Cam1,s=>Cam1Status=s);
-            ApplyCamera(1,nameof(Cam2),nameof(Cam2Status),v=>Cam2=v,()=>Cam2,s=>Cam2Status=s);
-            ApplyCamera(2,nameof(Cam3),nameof(Cam3Status),v=>Cam3=v,()=>Cam3,s=>Cam3Status=s);
-            ApplyCamera(3,nameof(Cam4),nameof(Cam4Status),v=>Cam4=v,()=>Cam4,s=>Cam4Status=s);
+            ApplyCamera(1,nameof(Cam3),nameof(Cam3Status),v=>Cam3=v,()=>Cam3,s=>Cam3Status=s);
+            ApplyCamera(2,nameof(Cam4),nameof(Cam4Status),v=>Cam4=v,()=>Cam4,s=>Cam4Status=s);
 
             if(frameClock.Elapsed.TotalSeconds>=1){qrDisplayFps=qrFrameCount/frameClock.Elapsed.TotalSeconds;qrFrameCount=0;frameClock.Restart();Notify(nameof(QrCameraTitle));}
         }
@@ -612,7 +609,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
         Notify(nameof(StartUnavailableReason));
-        foreach(var name in new[]{nameof(Cam1Status),nameof(Cam2Status),nameof(Cam3Status),nameof(Cam4Status),nameof(AssemblyCameraTitle),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
+        foreach(var name in new[]{nameof(Cam1Status),nameof(Cam3Status),nameof(Cam4Status),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
         foreach(var name in new[]{nameof(Plant),nameof(Summary),nameof(CycleInfo),nameof(EnvironmentLabel),nameof(ConnectionStatus),nameof(ActionStatus),nameof(Alert),nameof(Inspection),nameof(InspectionSummary),nameof(QrSummary),nameof(CanAccept),nameof(CanCancel),nameof(CanStart),nameof(CanPause),nameof(CanResume),nameof(CanReadQr),nameof(CanSaveQr),nameof(CanLoadMore),nameof(CanAdminister),nameof(OrderCount),nameof(PalletCount)})Notify(name);
         Notify(nameof(OrderPagingStatus));
         Notify(nameof(CanLoadMoreHistory));

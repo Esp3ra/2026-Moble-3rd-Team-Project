@@ -52,30 +52,28 @@
    </Grid></Border>
    <Border Grid.Column="2" Style="{StaticResource Card}"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <TextBlock Text="실시간 카메라 관제" Style="{StaticResource Heading}" FontSize="17"/>
-    <UniformGrid x:Name="CameraGrid" Grid.Row="1" Rows="2" Columns="2" IsVisibleChanged="CameraGrid_VisibilityChanged">
-     <Border Style="{StaticResource Card}" Margin="0,0,5,5"><DockPanel>
+    <!-- CAM2 is not used. CAM1 and CAM3 on top, the CAM4 overview spans the bottom row. -->
+    <Grid x:Name="CameraGrid" Grid.Row="1" IsVisibleChanged="CameraGrid_VisibilityChanged">
+     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,5,5"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="{Binding QrPanelTitle}" FontWeight="SemiBold"/>
       <Grid x:Name="QrPreview" DataContext="{x:Null}" IsVisibleChanged="QrPreview_VisibilityChanged" Background="#E7EDF3">
        <TextBlock Text="{Binding PreviewStatus, FallbackValue='카메라 연결 대기', TargetNullValue='카메라 연결 대기'}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding RoiFrame}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image>
       </Grid>
      </DockPanel></Border>
-     <Border Style="{StaticResource Card}" Margin="0,0,0,5"><DockPanel>
-      <TextBlock DockPanel.Dock="Top" Text="{Binding AssemblyCameraTitle}" FontWeight="SemiBold"/>
-      <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam2Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
-       <Image Source="{Binding Cam2}" Stretch="Uniform"/></Grid>
-     </DockPanel></Border>
-     <Border Style="{StaticResource Card}" Margin="0,0,5,0"><DockPanel>
+     <Border Grid.Row="0" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,0,5"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="{Binding InspectionCameraTitle}" FontWeight="SemiBold"/>
       <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam3Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
        <Image Source="{Binding Cam3}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image></Grid>
      </DockPanel></Border>
-     <Border Style="{StaticResource Card}"><DockPanel>
+     <Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource Card}"><DockPanel>
       <TextBlock DockPanel.Dock="Top" Text="CAM 04 · 전체 관제" FontWeight="SemiBold"/>
       <Grid Background="#E7EDF3"><TextBlock Text="{Binding Cam4Status}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8"/>
-       <Image Source="{Binding Cam4}" Stretch="Uniform"><Image.LayoutTransform><RotateTransform Angle="90"/></Image.LayoutTransform></Image></Grid>
+       <Image Source="{Binding Cam4}" Stretch="Uniform"/></Grid>
      </DockPanel></Border>
-    </UniformGrid>
+    </Grid>
     <StackPanel Grid.Row="2"><TextBlock Text="{Binding QrSummary}" FontSize="15" FontWeight="SemiBold" Margin="0,6"/><TextBlock Text="{Binding SelectedOrder.ModelName, StringFormat='선택 주문 사양 · {0}'}" FontSize="15"/>
      <StackPanel Orientation="Horizontal"><Button Content="QR 다시 읽기" Click="ReadQr_Click" IsEnabled="{Binding CanReadQr}" FontSize="12" Margin="0,6,8,0"/><Button Content="배정 저장만 재시도" Click="SaveQr_Click" IsEnabled="{Binding CanSaveQr}" FontSize="12" Margin="0,6,8,0"/><Button Content="전체 영상·ROI 열기" Click="QrRoi_Click" FontSize="12" Margin="0,6,0,0"/></StackPanel>
     </StackPanel>

@@ -128,6 +128,91 @@ class LineTests(unittest.TestCase):
         self.assertEqual(len(self.wire.writes),before);self.assertTrue(self.a.fault)
         self.assertEqual(self.a.command(cmd['command_id'])['state'],'UNKNOWN')
 
+    def test_idle_controller_return_requires_closed_port_authentication_and_fresh_handshake(self):
+        old_boot,old_sid=self.a.boot,self.a.sid
+        self.time+=4;self.a.last_rx=self.time;self.a.pump()
+        self.assertTrue(self.a.fault)
+        self.assertTrue(self.a.recheck_idle_transport)
+        self.assertFalse(self.a.recheck_link())  # The previous serial handle still exists.
+        self.a.serial=None
+        self.assertFalse(self.a.recheck_link())  # The controller lease is still expired.
+        self.assertEqual(self.client.get('/device/v1/status').status_code,401)
+        self.assertFalse(self.a.recheck_link())
+        self.client.get('/device/v1/status',headers=self.auth)
+        self.assertTrue(self.a.recheck_link())
+        self.assertNotEqual(self.a.boot,old_boot)
+        self.assertNotEqual(self.a.sid,old_sid)
+        self.assertFalse(self.a.status()['online'])
+        self.a.serial=self.wire
+        self.a.receive(f'V1 OK {old_sid}')
+        self.assertFalse(self.a.synced)
+        self.a.receive(f'V1 OK {self.a.sid}')
+        self.assertEqual(self.a.status()['state'],'IDLE')
+        self.assertFalse(any(line.startswith(b'C ') for line in self.wire.writes))
+
+    def test_completed_dispense_is_not_an_idle_cycle_for_reconnect(self):
+        cmd=self.command();self.a.submit(cmd,self.a.boot);self.a.pump();self.reply(cmd,'DONE','DISP_TIMER')
+        self.a.uncertain('Main controller lease expired; UNO watchdog must stop outputs.')
+        self.a.serial=None;self.a.touch()
+        self.assertFalse(self.a.recheck_link())
+        self.assertTrue(self.a.fault)
+        self.assertEqual(self.a.command(cmd['command_id'])['state'],'COMPLETED')
+
+    def test_serial_worker_closes_failed_handle_and_negotiates_new_session(self):
+        self.a.uncertain('Main controller lease expired; UNO watchdog must stop outputs.')
+        self.a.touch()
+        fresh=Wire()
+        def open_port(*args,**kwargs):
+            self.assertIsNone(self.a.serial)
+            fresh.incoming=f'V1 OK {self.a.sid}\n'.encode()
+            return fresh
+        with (
+            patch.object(self.wire,'close') as close_old,
+            patch('serial.Serial',side_effect=open_port),
+            patch.object(self.a.stop,'wait',side_effect=(False,False,False,True)),
+            self.assertLogs('mobot.line',level='WARNING'),
+        ):
+            run_serial(self.a)
+        close_old.assert_called_once()
+        self.assertEqual(self.a.status()['state'],'IDLE')
+        self.assertTrue(fresh.writes[0].startswith(b'V1 SYNC '))
+        self.assertFalse(any(line.startswith(b'C ') for line in fresh.writes))
+
+    def test_explicit_pause_remains_blocked_on_controller_return(self):
+        self.a.paused=True
+        self.a.uncertain('Main controller lease expired; UNO watchdog must stop outputs.')
+        self.a.serial=None;self.a.touch()
+        self.assertFalse(self.a.recheck_link())
+        self.assertTrue(self.a.fault)
+
+    def test_finished_line_cycle_can_recheck_without_replaying_commands_or_events(self):
+        for action,detail in [('DISPENSE','DISP_TIMER'),('MOVE_TO_ASSEMBLY','IR1_STOP'),('MOVE_TO_PICKUP','IR2_STOP')]:
+            cmd=self.command(action);self.a.submit(cmd,self.a.boot);self.a.pump();self.reply(cmd,'DONE',detail)
+        old_boot=self.a.boot
+        self.a.uncertain('Main controller lease expired; UNO watchdog must stop outputs.')
+        self.a.serial=None;self.a.touch()
+        self.assertTrue(self.a.recheck_link())
+        self.assertEqual(len(self.a.events(old_boot,0)),3)
+        self.a.serial=self.wire;self.a.receive(f'V1 OK {self.a.sid}');self.a.pump()
+        self.assertEqual(sum(line.startswith(b'C ') for line in self.wire.writes),3)
+        self.assertEqual(len(self.a.events(self.a.boot,0)),0)
+
+    def test_protocol_fault_is_not_hidden_by_a_later_transport_error(self):
+        for reply in ('ERR WATCHDOG','READY STATION2'):
+            self.a.receive(reply)
+            self.a.uncertain('Serial disconnected or negotiation failed; inspect outputs before recovery.')
+            self.a.serial=None;self.a.touch()
+            self.assertFalse(self.a.recheck_link())
+            self.assertTrue(self.a.fault)
+
+    def test_active_command_or_pause_never_rechecks_automatically(self):
+        cmd=self.command();self.a.submit(cmd,self.a.boot);self.a.pump()
+        self.a.uncertain('Main controller lease expired; UNO watchdog must stop outputs.')
+        self.a.serial=None;self.a.touch()
+        self.assertFalse(self.a.recheck_link())
+        self.assertEqual(self.a.command(cmd['command_id'])['state'],'UNKNOWN')
+        self.assertEqual(sum(line.startswith(b'C ') for line in self.wire.writes),1)
+
     def test_http_auth_internal_boot_and_pagination(self):
         self.assertEqual(self.client.get('/device/v1/status').status_code,401)
         self.assertEqual(self.client.get('/device/v1/status',headers=self.auth,environ_overrides={'REMOTE_ADDR':'8.8.8.8'}).status_code,403)

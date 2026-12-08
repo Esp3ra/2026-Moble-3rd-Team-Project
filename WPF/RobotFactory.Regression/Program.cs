@@ -42,10 +42,11 @@ static partial class Program
         var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
         try
         {
-            await view.StartAsync();await Until(()=>view.Cam1 is not null && view.Cam2 is not null && view.Cam3 is not null && view.Cam4 is not null);
+            await view.StartAsync();await Until(()=>view.Cam1 is not null && view.Cam3 is not null && view.Cam4 is not null);
             Check(((BitmapSource)view.Cam1!).PixelWidth==8 && ((BitmapSource)view.Cam3!).PixelWidth==8,"CAM1 and CAM3 both show their full assigned camera");
-            Check(Enumerable.Range(1,4).All(index=>wire.SeenFrames.Contains($"cameras/CAM{index}/frame")) &&
-                !wire.SeenFrames.Contains("qr-roi/frame"),"camera snapshots use their four assigned endpoints; ROI has a dedicated reader");
+            Check(new[]{1,3,4}.All(index=>wire.SeenFrames.Contains($"cameras/CAM{index}/frame")) &&
+                !wire.SeenFrames.Contains("cameras/CAM2/frame") && !wire.SeenFrames.Contains("qr-roi/frame"),
+                "camera snapshots use CAM1/CAM3/CAM4 only (CAM2 removed); ROI has a dedicated reader");
         }
         finally{view.Stop();}
     }
@@ -252,7 +253,7 @@ static partial class Program
     }
     static async Task RunResilience()
     {
-        using var wire=new MockServer{VideoReady=true,FailCamera="cameras/CAM2/frame"};
+        using var wire=new MockServer{VideoReady=true,FailCamera="cameras/CAM4/frame"};
         using var http=new HttpClient(wire);
         var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
         try
@@ -260,16 +261,16 @@ static partial class Program
             await view.StartAsync();
             // 1. 설비 Mode 표시 확인
             Check(view.HeaderDevices.Any(d=>d.DeviceId=="LINE" && d.DisplayMode=="자동"),"device mode must display Korean label");
-            // 2. 카메라 1대(CAM2) 오류 시 다른 카메라(CAM1, CAM3, CAM4) 정상 유지
-            await Until(()=>view.Cam1 is not null && view.Cam3 is not null && view.Cam4 is not null);
-            Check(view.Cam2 is null && view.Cam2Status.StartsWith("수신 오류"),"failed camera shows isolated error without turning off other cameras");
-            Check(view.Cam3 is not null && view.Cam4 is not null,"healthy cameras stay active when one camera fails");
-            Check(view.Cam2Status.Contains("camera error [INTERNAL_ERROR] · NONE"),"camera error shows contract code/message/retry");
+            // 2. 카메라 1대(CAM4) 오류 시 다른 카메라(CAM1, CAM3) 정상 유지
+            await Until(()=>view.Cam1 is not null && view.Cam3 is not null && view.Cam4Status.StartsWith("수신 오류"));
+            Check(view.Cam4 is null && view.Cam4Status.StartsWith("수신 오류"),"failed camera shows isolated error without turning off other cameras");
+            Check(view.Cam1 is not null && view.Cam3 is not null,"healthy cameras stay active when one camera fails");
+            Check(view.Cam4Status.Contains("camera error [INTERNAL_ERROR] · NONE"),"camera error shows contract code/message/retry");
             // 2-1. 준비된 카메라의 503(DEVICE_UNAVAILABLE)은 대기가 아닌 규약 오류로 표시
             wire.FailCamera="cameras/CAM3/frame";wire.FailCameraStatus=HttpStatusCode.ServiceUnavailable;
-            await Until(()=>view.Cam3 is null && view.Cam2 is not null);
+            await Until(()=>view.Cam3 is null && view.Cam4 is not null);
             Check(view.Cam3Status.Contains("카메라 영상을 수신하지 못했습니다. [DEVICE_UNAVAILABLE] · QUERY_FIRST"),"ready camera 503 shows contract message instead of waiting");
-            Check(view.Cam2Status=="","recovered camera clears its error status");
+            Check(view.Cam4Status=="","recovered camera clears its error status");
             wire.FailCamera="";wire.FailCameraStatus=HttpStatusCode.InternalServerError;
             // 3. 통신 끊김 시 마지막 갱신 시각 보존
             wire.Fail="orders";await view.RefreshAsync();
@@ -286,7 +287,7 @@ static partial class Program
             await view.RefreshAsync();
             Check(view.ActionStatus.Contains("COMPLETED"),"lost plant action reply recovers via ticket polling while only plant snapshot is fresh");
             wire.Fail="";
-            // 5. 실제 DashboardView QrPreview 바인딩에서 CAM1 503 DEVICE_UNAVAILABLE 표시 -> CAM2~4 유지 -> 복구 검증
+            // 5. 실제 DashboardView QrPreview 바인딩에서 CAM1 503 DEVICE_UNAVAILABLE 표시 -> CAM3·CAM4 유지 -> 복구 검증
             wire.FailCamera="cameras/CAM1/frame";wire.FailCameraStatus=HttpStatusCode.ServiceUnavailable;
             if(Application.Current is null)_=new Application();
             Application.Current!.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/RobotFactory.Admin;component/Resources/Theme.xaml")});
@@ -298,7 +299,8 @@ static partial class Program
             qrVm.Start();
             await Until(()=>qrText.Text.Contains("DEVICE_UNAVAILABLE"));
             Check(qrVm.RoiFrame is null && qrText.Text.Contains("카메라 영상을 수신하지 못했습니다. [DEVICE_UNAVAILABLE] · QUERY_FIRST"),"CAM1 QrPreview bound TextBlock displays 503 DEVICE_UNAVAILABLE");
-            Check(view.Cam2 is not null && view.Cam3 is not null && view.Cam4 is not null,"CAM2~4 remain active while CAM1 fails");
+            Check(view.Cam3 is not null && view.Cam4 is not null,"CAM3 and CAM4 remain active while CAM1 fails");
+            Check(viewControl.FindName("CameraGrid") is System.Windows.Controls.Grid grid && grid.Children.Count==3,"dashboard shows CAM1, CAM3 and CAM4 only");
             wire.FailCamera="";wire.FailCameraStatus=HttpStatusCode.InternalServerError;
             await Until(()=>qrVm.RoiFrame is not null && qrText.Text=="");
             Check(qrVm.RoiFrame is not null && qrText.Text=="","CAM1 QrPreview recovers frame and clears error text");
