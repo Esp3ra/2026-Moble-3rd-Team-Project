@@ -541,5 +541,48 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(result.status_code,200)
         self.assertEqual(self.client.get('/api/v1/auth/me',headers=self.auth).status_code,401)
 
+    def test_permissions_matrix_last_super_admin_self_change_and_audit(self):
+        # 1. Unauthenticated requests must be rejected with 401.
+        self.assertEqual(self.client.get('/api/v1/orders').status_code,401)
+        self.assertEqual(self.client.get('/api/v1/accounts').status_code,401)
+
+        # 2. Ordinary ADMIN token: allowed read APIs vs 403 denied SUPER_ADMIN-only endpoints.
+        for path in ('/api/v1/orders','/api/v1/plant','/api/v1/stock','/api/v1/pallets'):
+            self.assertEqual(self.client.get(path,headers=self.auth).status_code,200)
+        denied=(
+            ('GET','/api/v1/accounts',None),
+            ('POST','/api/v1/accounts',dict(request_id=uid(),login_id='x',display_name='x',role='ADMIN',initial_password='pw')),
+            ('PATCH','/api/v1/accounts/1/role',dict(request_id=uid(),role='ADMIN')),
+            ('POST','/api/v1/stock/restocks',dict(request_id=uid(),stock_key='H1',added_units=1)),
+            ('GET','/api/v1/settings/LINE',None),
+            ('PUT','/api/v1/settings/LINE',dict(request_id=uid(),device_id='LINE',validated_profile_id='p',expected_revision=1)),
+            ('POST','/api/v1/settlements/query',dict(from_utc='2026-01-01T00:00:00Z',to_utc='2026-01-02T00:00:00Z')),
+            ('POST','/api/v1/archive/'+uid()+'/delete',dict(request_id=uid(),reason='권한 검증')),
+        )
+        for method,path,payload in denied:
+            res=self.client.open(path,method=method,json=payload,headers=self.auth)
+            self.assertEqual(res.status_code,403,(method,path,res.status_code))
+
+        # 3. Last SUPER_ADMIN cannot be demoted to ADMIN (409 CONFLICT), and session stays active.
+        super_id=self.client.get('/api/v1/auth/me',headers=self.super_auth).json['account_id']
+        demote_last=self.client.patch('/api/v1/accounts/'+super_id+'/role',json=dict(request_id=uid(),role='ADMIN'),headers=self.super_auth)
+        self.assertEqual(demote_last.status_code,409)
+        self.assertEqual(self.client.get('/api/v1/auth/me',headers=self.super_auth).status_code,200)
+
+        # 4. With a second SUPER_ADMIN created, self-demotion succeeds, revokes own session, and logs audit without secrets.
+        second=self.client.post('/api/v1/accounts',json=dict(request_id=uid(),login_id='super-2',display_name='보조 최상위',role='SUPER_ADMIN',initial_password='secret-pw-2'),headers=self.super_auth)
+        self.assertEqual(second.status_code,201)
+        self_demote=self.client.patch('/api/v1/accounts/'+super_id+'/role',json=dict(request_id=uid(),role='ADMIN'),headers=self.super_auth)
+        self.assertEqual(self_demote.status_code,200)
+        self.assertEqual(self_demote.json['role'],'ADMIN')
+        self.assertEqual(self.client.get('/api/v1/auth/me',headers=self.super_auth).status_code,401)
+        with closing(connect(self.path)) as db:
+            audits=db.execute("SELECT action,body FROM V1_AUDIT WHERE action IN('ACCOUNT_CREATE','ACCOUNT_ROLE_CHANGE') ORDER BY rowid").fetchall()
+            self.assertEqual([row['action'] for row in audits],['ACCOUNT_CREATE','ACCOUNT_ROLE_CHANGE'])
+            self.assertNotIn('secret-pw-2',audits[0]['body'])
+            role_audit=__import__('json').loads(audits[1]['body'])
+            self.assertEqual(role_audit['previous_role'],'SUPER_ADMIN')
+            self.assertEqual(role_audit['new_role'],'ADMIN')
+
 
 if __name__=='__main__':unittest.main()

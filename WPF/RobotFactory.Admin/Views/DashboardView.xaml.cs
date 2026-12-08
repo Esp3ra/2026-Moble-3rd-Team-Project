@@ -10,7 +10,7 @@ public partial class DashboardView:UserControl
  {
   InitializeComponent();
   Loaded+=async(_,_)=>{UpdateQrPreview();if(Model is {} m){m.CameraTabVisible=CameraGrid.IsVisible;await m.StartAsync();}};
-  Unloaded+=(_,_)=>{managementWindow?.Close();historyWindow?.Close();qrRoiWindow?.Close();ReleaseQrViewer();Model?.Stop();};
+  Unloaded+=(_,_)=>{managementWindow?.Close();historyWindow?.Close();qrRoiWindow?.Close();ReleaseQrViewer();NewPassword.Clear();Model?.Stop();};
  }
  private void QrPreview_VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)=>UpdateQrPreview();
  private void CameraGrid_VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)
