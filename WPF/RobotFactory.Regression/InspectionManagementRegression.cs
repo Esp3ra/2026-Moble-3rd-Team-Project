@@ -134,13 +134,16 @@ static partial class Program
             Check(await view.CreateAccountAsync("test-only") && wire.AccountPosts is [var first, var other, var retry] &&
                 first == retry && first != other, "account request key handles collision and normalized replay");
 
+            view.NewLoginId = "draft-user";
+            view.NewDisplayName = "초안 이름";
             view.SelectedAccount = view.Accounts.First(account => account.AccountId == "1");
             view.RoleToSet = "ADMIN";
             var role = view.GetRoleChangeTarget()!;
             view.SelectedAccount = view.Accounts.First(account => account.AccountId == "2");
             await view.ChangeRoleAsync(role);
-            Check(wire.RoleAccount == "1" && view.AdminToken.Length == 0 && view.Accounts.Count == 0,
-                "role change uses confirmed account and clears the revoked own session");
+            Check(wire.RoleAccount == "1" && view.AdminToken.Length == 0 && !view.IsSuperAdmin &&
+                !view.CanOpenManagement && view.Accounts.Count == 0 && view.NewLoginId == "" && view.NewDisplayName == "",
+                "role change uses confirmed account and clears the revoked own session and drafts");
         }
         finally { view.Stop(); }
 
@@ -149,6 +152,9 @@ static partial class Program
         {
             var readCount = wire.AccountGets;
             await admin.StartAsync();
+            var adminScreen = CreateManagementView(admin);
+            adminScreen.ShowManagementWindow();
+            Check(!admin.CanOpenManagement && !admin.CanAdminister, "ordinary administrator cannot open management window or administer");
             await admin.DeleteImageAsync(new(new(wire.Order, wire.Cycle, wire.Second), wire.SecondArchive));
             await admin.RestockAsync(new("ARM_1", 4));
             await admin.ChangeRoleAsync(new("2", "대역 계정", "ADMIN", "SUPER_ADMIN"));
