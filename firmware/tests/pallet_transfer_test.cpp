@@ -52,7 +52,7 @@ void stopAtIR1() {
   pins[IR1_PIN] = IR_DETECTED;
   loop();
   tick(SENSOR_FILTER_MS);
-  tick(IR1_DELAY_MS);
+  advance(IR1_DELAY_MS);
   assert(phase==CLAMP_CLOSE);
   assert(Serial.output.find("DONE IR1_STOP")==std::string::npos);
   const auto stopped=stepPulses;
@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
   if(scenario=="pause-close"||scenario=="watchdog-close"){
     expect(send("C 42 1 1 DISP"),"RUN OK");tick(PUSH_MS);tick(REVERSAL_MS);tick(RETRACT_MS);
     expect(send("C 42 1 2 ASM"),"RUN OK");
-    pins[IR1_PIN]=IR_DETECTED;loop();tick(SENSOR_FILTER_MS);tick(IR1_DELAY_MS);
+    pins[IR1_PIN]=IR_DETECTED;loop();tick(SENSOR_FILTER_MS);advance(IR1_DELAY_MS);
     advance(500);assert(phase==CLAMP_CLOSE);
     // At 1/5 of the move, both outputs have advanced only partway, not jumped.
     assert(Servo::pulses[3]>clampPulse(38) && Servo::pulses[3]<clampPulse(147));
@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
     advance(1);assert(phase==TRAVEL && stepPulses==pulsesAtStop);
     assert(Servo::pulses[3]==clampPulse(38) && Servo::pulses[10]==clampPulse(49));
     tick(1);assert(stepPulses>pulsesAtStop);
-    pins[IR2_PIN]=IR_DETECTED;loop();tick(SENSOR_FILTER_MS);tick(IR2_DELAY_MS);
+    pins[IR2_PIN]=IR_DETECTED;loop();tick(SENSOR_FILTER_MS);advance(IR2_DELAY_MS);
     expect(Serial.output,"DONE IR2_STOP");assert(phase==IDLE && pins[STEP_PIN]==HIGH);
     return 0;
   }
