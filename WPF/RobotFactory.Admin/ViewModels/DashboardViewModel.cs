@@ -287,7 +287,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     public void ClearSession()
     {
-        Stop();AdminToken="";Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
+        Stop();AdminToken="";IsSuperAdmin=false;Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
         liveInspectionState = LiveInspectionState.Waiting;
         ClearOrderHistorySession();
         Cam1=Cam3=Cam4=null;Cam1Status=Cam3Status=Cam4Status="카메라 연결 대기";

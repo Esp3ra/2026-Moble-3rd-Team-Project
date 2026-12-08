@@ -129,6 +129,7 @@ static partial class Program
             T Find<T>(string name) where T : FrameworkElement => (T)view.FindName(name);
             void Click(string name) => Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var preview = Find<Grid>("QrPreview");
+            var newPassword = Find<PasswordBox>("NewPassword");
             var historyPanel = Find<Border>("OrderHistoryPanel");
             var historyList = Find<ListBox>("HistoryList");
             var copy = Find<Button>("CopyHistoryIds");
@@ -186,10 +187,13 @@ static partial class Program
             Click("OpenQrRoi");
             roi = owner.OwnedWindows.OfType<Window>().Single(window => window.Content is QrRoiView);
 
+            newPassword.Password = "unsaved-test-value";
             model.ClearSession();
             Check(!management.IsVisible && !reopenedHistory.IsVisible && !roi.IsVisible && roi.Content is null &&
                 preview.DataContext is null && !qr.CanSetRoi && model.Cam1 is null,
                 "local logout teardown closes the windows and disposes the camera viewer");
+            Check(newPassword.Password.Length == 0 && !model.IsSuperAdmin,
+                "local logout clears the unsaved password field and the cached admin role");
             Check(wire.Inner.Posts == posts && wire.ReconcilePosts.Count == 0, "opening and closing windows produces no writes");
 
             model = NewSession();
@@ -202,12 +206,15 @@ static partial class Program
             Click("OpenOrderHistory");
             view.ShowManagementWindow();
             Click("OpenQrRoi");
+            newPassword.Password = "unsaved-test-value";
             wire.Inner.Fail = "plant";
             wire.Inner.Unauthorized = true;
             await revoked.RefreshAsync();
             await Until(() => revoked.AdminToken == "");
             Check(owner.OwnedWindows.Count == 0 && preview.DataContext is null && !secondQr.CanSetRoi &&
                 wire.Inner.Posts == posts, "mock HTTP 401 closes all panels and cancels camera polling");
+            Check(newPassword.Password.Length == 0 && !revoked.IsSuperAdmin,
+                "mock HTTP 401 clears the unsaved password field and the cached admin role");
         }
         finally { owner.Close(); }
     }

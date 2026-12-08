@@ -332,6 +332,7 @@ def create_api():
             role_id=db.execute('SELECT role_id FROM ROLES WHERE role_code=?',(role,)).fetchone()[0]
             account_id=db.execute('INSERT INTO ACCOUNTS(role_id,login_id,name,password_hash) VALUES(?,?,?,?)',(role_id,data['login_id'],data['display_name'],generate_password_hash(data['initial_password']))).lastrowid
             result=account(db.execute(ACCOUNT_SELECT+' WHERE a.account_id=?',(account_id,)).fetchone())
+            db.execute('INSERT INTO V1_AUDIT VALUES(?,?,?,?,?)',(uid(),g.account['account_id'],'ACCOUNT_CREATE',dump(dict(request_id=data['request_id'],account_id=result['account_id'],login_id=data['login_id'],role=data['role'])),now()))
             return remember(db,scope,data['request_id'],data,result,201)
 
     @api.patch('/accounts/<account_id>/role')
@@ -344,6 +345,7 @@ def create_api():
             if prior:return account_view(prior[0]),prior[1]
             row=db.execute(ACCOUNT_SELECT+' WHERE a.account_id=?',(account_id,)).fetchone()
             require(row is not None,'계정이 없습니다.',404,'NOT_FOUND')
+            previous_role='SUPER_ADMIN' if row['role_code']=='ADMIN' else 'ADMIN'
             if row['role_code']=='ADMIN' and data['role']=='ADMIN':
                 require(db.execute("SELECT count(*) FROM ACCOUNTS a JOIN ROLES r ON a.role_id=r.role_id WHERE r.role_code='ADMIN'").fetchone()[0]>1,'마지막 최상위 관리자는 변경할 수 없습니다.',409,'CONFLICT')
             role_id=db.execute('SELECT role_id FROM ROLES WHERE role_code=?',('ADMIN' if data['role']=='SUPER_ADMIN' else 'OPERATOR',)).fetchone()[0]
@@ -351,6 +353,7 @@ def create_api():
             db.execute('DELETE FROM V1_SESSIONS WHERE account_id=?',(account_id,))
             db.execute('DELETE FROM ADMIN_SESSIONS WHERE account_id=?',(account_id,))
             result=account(db.execute(ACCOUNT_SELECT+' WHERE a.account_id=?',(account_id,)).fetchone())
+            db.execute('INSERT INTO V1_AUDIT VALUES(?,?,?,?,?)',(uid(),g.account['account_id'],'ACCOUNT_ROLE_CHANGE',dump(dict(request_id=data['request_id'],account_id=result['account_id'],previous_role=previous_role,new_role=data['role'])),now()))
             return remember(db,scope,data['request_id'],payload,result)
 
     @api.post('/commands/<command_id>/reconcile')

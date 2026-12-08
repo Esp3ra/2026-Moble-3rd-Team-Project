@@ -41,6 +41,7 @@ public partial class DashboardView:UserControl
   activeDashboard = null;
   if (dashboard is not null) dashboard.PropertyChanged -= DashboardPropertyChanged;
   CloseDashboardWindows();
+  NewPassword.Clear();
   dashboard?.Stop();
  }
 
