@@ -14,7 +14,7 @@ static partial class Program
         using var http = new HttpClient(wire);
         var view = new DashboardViewModel(new FactoryApiClient(http))
         {
-            AdminToken = "test-only",
+            AdminToken = "test-only", OrderState = "전체",
             CameraTabVisible = false
         };
         try
@@ -127,7 +127,7 @@ static partial class Program
     {
         using var wire = new OrderHistoryWire { TotalOrders = 1001 };
         using var http = new HttpClient(wire);
-        var view = new DashboardViewModel(new FactoryApiClient(http)) { AdminToken = "test-only", CameraTabVisible = false };
+        var view = new DashboardViewModel(new FactoryApiClient(http)) { AdminToken = "test-only", OrderState = "전체", CameraTabVisible = false };
         try
         {
             await view.StartAsync();

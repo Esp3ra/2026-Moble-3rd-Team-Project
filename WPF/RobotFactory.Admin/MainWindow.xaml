@@ -13,28 +13,29 @@
  <Grid Margin="12">
  <Viewbox x:Name="LayoutViewport" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
   <Grid Width="2000" Height="1056">
-   <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="64" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-   <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="12,6">
-    <Grid>
-     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="370" /></Grid.ColumnDefinitions>
-     <StackPanel VerticalAlignment="Center">
-      <TextBlock Text="ROBOT FACTORY" FontSize="20" FontWeight="Bold" TextWrapping="NoWrap" />
-      <TextBlock Text="{Binding SessionDisplay}" Style="{StaticResource MutedText}" FontSize="13" Margin="0,2,8,0" />
+   <Grid.RowDefinitions><RowDefinition Height="104" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+   <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="12,8">
+    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="480"/></Grid.ColumnDefinitions>
+     <StackPanel VerticalAlignment="Center"><TextBlock Text="ROBOT FACTORY" FontSize="22" FontWeight="Bold"/><TextBlock Text="{Binding SessionDisplay}" Style="{StaticResource MutedText}" FontSize="13"/>
+      <TextBlock Text="{Binding CurrentView.ConnectionStatus, FallbackValue='로그인 후 서버 상태를 확인합니다.'}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.ConnectionStatus}" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
+      <TextBlock Text="{Binding CurrentView.EnvironmentLabel, FallbackValue=''}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.EnvironmentLabel}" FontSize="11" Foreground="#885500"/>
      </StackPanel>
-     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <Button Content="관제 화면" Command="{Binding ShowDashboardCommand}" IsEnabled="{Binding IsLoggedIn}" Margin="0,0,8,0" />
-      <Button Content="로그인 화면" Command="{Binding ShowLoginCommand}" IsEnabled="{Binding IsLoggedOut}" Margin="0,0,8,0" />
-      <Button Content="로그아웃" IsEnabled="{Binding IsLoggedIn}" Click="Logout_Click" />
-     </StackPanel>
-     <Grid Grid.Column="2" Margin="20,0,0,0" VerticalAlignment="Center">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <Button Content="■ 전체 공정 정지" IsEnabled="{Binding CurrentView.CanPause, FallbackValue=False}" Click="Pause_Click" Background="#FFF0F2" Foreground="#AB2838"
-        ToolTip="LINE·ARM·AGV 전체 정상 정지 요청. 완료는 각 장비 회신으로 확인합니다." />
-      <TextBlock Grid.Column="1" Text="{Binding CurrentView.Summary, FallbackValue=''}" Margin="12,0,0,0" Style="{StaticResource MutedText}" />
-     </Grid>
+     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+      <Button x:Name="AdminToolsButton" Content="관리자 기능" Click="AdminTools_Click" IsEnabled="{Binding CurrentView.CanOpenManagement, FallbackValue=False}" ToolTip="최상위 관리자(SUPER_ADMIN) 전용" Margin="0,0,8,0"/>
+      <Button Content="로그아웃" IsEnabled="{Binding IsLoggedIn}" Click="Logout_Click" Margin="0,0,16,0"/>
+      <Button Content="{Binding CurrentView.StartButtonText, FallbackValue='자동 운전 시작'}" Click="Start_Click" IsEnabled="{Binding CurrentView.CanStart, FallbackValue=False}" Margin="0,0,8,0" ToolTip="{Binding CurrentView.StartUnavailableReason}"/>
+      <Button x:Name="GlobalPauseButton" Content="■ 전체 공정 정지" Click="Pause_Click" IsEnabled="{Binding CurrentView.CanPause, FallbackValue=False}" Background="#FFF0F2" Foreground="#AB2838" Margin="0,0,8,0" ToolTip="LINE·ARM·AGV 정상 정지 요청. 완료는 장비 회신으로 확인합니다."/>
+      <Button Content="정지 해제" Click="Resume_Click" IsEnabled="{Binding CurrentView.CanResume, FallbackValue=False}"/>
+     </WrapPanel>
+     <Border Grid.Column="2" Background="#EFF5FF" BorderBrush="#A8C6F2" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="14,0,0,0">
+      <Grid><Grid.RowDefinitions><RowDefinition Height="24"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+       <TextBlock Text="{Binding CurrentView.Summary, FallbackValue='로그인 대기'}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.Summary}" FontWeight="Bold" FontSize="17"/>
+       <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,3,0,0"><TextBlock x:Name="OverallAlertText" Text="{Binding CurrentView.Alert, FallbackValue='로그인 후 장비 상태를 확인합니다.'}" Foreground="#925100" FontSize="12"/></ScrollViewer>
+      </Grid>
+     </Border>
     </Grid>
    </Border>
-   <ContentControl Grid.Row="1" Content="{Binding CurrentView}" />
+   <ContentControl x:Name="DashboardContent" Grid.Row="1" Content="{Binding CurrentView}" />
   </Grid>
  </Viewbox>
  </Grid>

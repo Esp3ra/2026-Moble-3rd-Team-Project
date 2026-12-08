@@ -19,7 +19,7 @@ static partial class Program
         var exit=0;
         dispatcher.BeginInvoke(async()=>
         {
-            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress, order history, resilience and inspection management passed (mock HTTP, no hardware).");}
+            try {CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunLayout();Console.WriteLine("WPF regression: dashboard, QR ROI, video mapping, v1 plant progress, order history, resilience and inspection management passed (mock HTTP, no hardware).");}
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
             finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
         });
@@ -39,7 +39,7 @@ static partial class Program
     static async Task RunVideoMapping()
     {
         using var wire=new MockServer{VideoReady=true};using var http=new HttpClient(wire);
-        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only",OrderState="전체"};
         try
         {
             await view.StartAsync();await Until(()=>view.Cam1 is not null && view.Cam3 is not null && view.Cam4 is not null);
@@ -53,7 +53,7 @@ static partial class Program
     static async Task RunPlant()
     {
         using var wire=new MockServer{HistoricalOrderCycle="00000000-0000-4000-8000-000000000009"};using var http=new HttpClient(wire);
-        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only",OrderState="전체"};
         try
         {
             await view.StartAsync();
@@ -138,7 +138,7 @@ static partial class Program
     {
         using var wire=new MockServer{CycleId=Guid.NewGuid().ToString(),State="RUNNING",Stage="WAIT_FEED_QR",FeedState="UNREADABLE"};
         using var http=new HttpClient(wire);
-        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only",OrderState="전체"};
         view.SessionExpired+=view.ClearSession;
         try
         {
@@ -228,7 +228,7 @@ static partial class Program
     static async Task Run()
     {
         using var wire=new MockServer();using var http=new HttpClient(wire);
-        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only",OrderState="전체"};
         view.SessionExpired+=view.ClearSession;
         try
         {
@@ -255,7 +255,7 @@ static partial class Program
     {
         using var wire=new MockServer{VideoReady=true,FailCamera="cameras/CAM4/frame"};
         using var http=new HttpClient(wire);
-        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only"};
+        var view=new DashboardViewModel(new FactoryApiClient(http)){AdminToken="test-only",OrderState="전체"};
         try
         {
             await view.StartAsync();

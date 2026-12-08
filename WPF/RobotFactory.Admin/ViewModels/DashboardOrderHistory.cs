@@ -14,7 +14,7 @@ public sealed partial class DashboardViewModel
     private IReadOnlyList<AdminOrderV1> loadedOrders = [];
     private bool publishingOrders, ordersLoaded;
     private string orderSearch = "";
-    private string orderState = All;
+    private string orderState = "PENDING";
 
     public IReadOnlyDictionary<string, string> OrderStates { get; } = new Dictionary<string, string>
     {
@@ -182,7 +182,7 @@ public sealed partial class DashboardViewModel
         pageCount = 1;
         nextCursor = null;
         orderSearch = "";
-        orderState = All;
+        orderState = "PENDING";
         Notify(nameof(OrderSearch));
         Notify(nameof(OrderState));
         PublishOrders();

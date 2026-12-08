@@ -58,6 +58,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public string ServerAddress {get;set;}=Environment.GetEnvironmentVariable("MOBOT_API_URL") ?? "http://127.0.0.1:8000";
     public string AdminToken {get;set;}="";
     public bool IsSuperAdmin {get;set;}
+    public bool CanOpenManagement => IsSuperAdmin && !string.IsNullOrEmpty(AdminToken);
     public event Action? SessionExpired;
     public void ReportSessionExpired()=>SessionExpired?.Invoke();
     public ObservableCollection<AdminOrderV1> Orders {get;}=[];
@@ -607,6 +608,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         CanLoadMore ? RefreshSnapshotsAsync(pageCount + 1) : Task.CompletedTask;
     private void NotifyAll()
     {
+        Notify(nameof(CanOpenManagement));
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
         Notify(nameof(StartUnavailableReason));
         foreach(var name in new[]{nameof(Cam1Status),nameof(Cam3Status),nameof(Cam4Status),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);

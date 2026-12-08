@@ -47,6 +47,27 @@ public partial class MainWindow : Window
         if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("PAUSE");
     }
 
+    private async void Start_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("START");
+    }
+    private async void Resume_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("RESUME");
+    }
+    private void AdminTools_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel { CurrentView: DashboardViewModel { CanOpenManagement: true } })
+            FindDashboard(DashboardContent)?.ShowManagementWindow();
+    }
+    private static Views.DashboardView? FindDashboard(DependencyObject parent)
+    {
+        if (parent is Views.DashboardView dashboard) return dashboard;
+        for (var index=0; index<System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
+            if (FindDashboard(System.Windows.Media.VisualTreeHelper.GetChild(parent,index)) is { } child) return child;
+        return null;
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);

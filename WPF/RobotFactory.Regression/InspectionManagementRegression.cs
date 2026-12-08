@@ -19,7 +19,7 @@ static partial class Program
         using var http = new HttpClient(wire);
         var view = new DashboardViewModel(new FactoryApiClient(http))
         {
-            AdminToken = "test-only", IsSuperAdmin = true, SessionAccountId = "1", CameraTabVisible = false
+            AdminToken = "test-only", OrderState = "전체", IsSuperAdmin = true, SessionAccountId = "1", CameraTabVisible = false
         };
         view.SessionExpired += view.ClearSession;
         try
@@ -161,6 +161,7 @@ static partial class Program
 
     private static async Task OpenManagementTab(DashboardView screen, TabControl tabs, int index)
     {
+        screen.ShowManagementWindow();
         tabs.SelectedIndex = index;
         screen.Measure(new Size(1500, 950));
         screen.Arrange(new Rect(0, 0, 1500, 950));
