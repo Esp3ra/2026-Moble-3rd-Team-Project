@@ -162,8 +162,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                     "TO_PICKUP" => "IR2까지 이송 · 정차 확인 대기",
                     "PICKING_UP" => IsConveyorTrial ? "IR2 도착 · 최종 정지 응답 대기" :
                         AgvPickupAccepted ? "AGV 인수 중" : "IR2 정차 · AGV 명령 접수 대기",
-                    "INSPECTING" => liveInspection?.CycleId==plant.CycleId && liveInspection?.Verdict is not (null or "PASS")
-                        ? "검사 결과 확인 필요 · 정차 유지" : "조립 위치 정차 · YOLO 검사",
+                    "INSPECTING" => LiveInspectionWarning ?? "조립 위치 정차 · YOLO 검사",
                     "TO_INSPECTION" => "이전 회차의 검사 이력",
                     "DELIVERING" or "UNLOADING" => "AGV 배송·하역 중",
                     "RETURNING" => "AGV 하역 완료 · 대기 위치 복귀 중",
@@ -183,8 +182,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Plant?.FeedQr?.State=="UNREADABLE" ? $"{QrLocation} 3회 실패 · 벨트 정차 · 재판독이 필요합니다." :
         Plant?.FeedQr?.State=="SAVE_FAILED" ? "QR 판독 성공 · DB 저장 실패 · 저장만 재시도하세요." :
         Plant?.State=="NOT_READY" ? "상단에서 장비 연결을 확인하세요. 카메라와 구동 설정도 준비되어야 시작할 수 있습니다." :
-        Plant?.Stage=="INSPECTING" && liveInspection?.CycleId==Plant.CycleId && liveInspection?.Verdict is not (null or "PASS")
-            ? "검사 결과 확인 필요 · 벨트 정차 유지" : "현재 공정 경고 없음";
+        Plant?.Stage=="INSPECTING" ? LiveInspectionWarning ?? "현재 공정 경고 없음" : "현재 공정 경고 없음";
     public string InspectionSummary => Inspection is null ? "" :
         $"{(Inspection.AttemptNumber is int attempt ? $"{attempt}차 검사 · " : "")}{Inspection.Verdict}" +
         $"{(Inspection.DispatchStation is int station ? $" · {HubNames.Label(station)}" : "")}\n{string.Join(", ",Inspection.Reasons)}";
@@ -269,6 +267,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public void ClearSession()
     {
         Stop();AdminToken="";Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
+        liveInspectionState = LiveInspectionState.Waiting;
         ClearOrderHistorySession();
         Cam1=Cam3=Cam4=null;Cam1Status=Cam3Status=Cam4Status="카메라 연결 대기";
         Plant=null;ticketId=null;lastConnectedTime=null;requestIds.Clear();NotifyAll();
@@ -280,7 +279,11 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     private void UpdatePlant(PlantV1 plant)
     {
-        if (Plant?.CycleId != plant.CycleId) liveInspection = null;
+        if (Plant?.CycleId != plant.CycleId || (plant.Stage == "INSPECTING" && Plant?.Stage != "INSPECTING"))
+        {
+            liveInspection = null;
+            liveInspectionState = LiveInspectionState.Waiting;
+        }
         Plant=plant;
         plantFresh=true;
         RetireReconcileAttempt();
@@ -356,7 +359,12 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             if(unauthorized)return;
             connected=results.All(ok=>ok);plantFresh=results[1];
             if (plantFresh)
-                await Receive("현재 회차 검사", () => UpdateLiveInspectionAsync(server, cancellation));
+            {
+                var cycle = Plant?.CycleId;
+                var inspectionReceived = await Receive("현재 회차 검사", () => UpdateLiveInspectionAsync(server, cancellation));
+                if (!inspectionReceived && Plant?.CycleId == cycle)
+                    liveInspectionState = LiveInspectionState.ReadFailed;
+            }
             if (unauthorized) return;
             if(failures.Count==0)lastConnectedTime=DateTime.Now.ToString("HH:mm:ss");
             var lastStamp=lastConnectedTime is not null ? $" (마지막 갱신 {lastConnectedTime})" : "";

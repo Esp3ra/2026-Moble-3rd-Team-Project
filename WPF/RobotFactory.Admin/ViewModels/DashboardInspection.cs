@@ -29,6 +29,18 @@ public sealed partial class DashboardViewModel
 {
     private InspectionSelection? inspectionTarget;
     private InspectionV1? liveInspection;
+    private enum LiveInspectionState { Waiting, Ready, ReworkPending, ReadFailed }
+    private LiveInspectionState liveInspectionState;
+    private string? LiveInspectionWarning => liveInspectionState switch
+    {
+        LiveInspectionState.ReadFailed => liveInspection?.CycleId == Plant?.CycleId && liveInspection is { } last
+            ? $"검사 결과 갱신 실패 · 마지막 판정 {last.Verdict} · 벨트 정차 유지"
+            : "현재 회차 검사 결과 미확인 · 조회 실패 · 벨트 정차 유지",
+        LiveInspectionState.ReworkPending => "재검사 결과 대기 · 벨트 정차 유지",
+        LiveInspectionState.Ready when liveInspection?.CycleId == Plant?.CycleId =>
+            liveInspection?.Verdict is not (null or "PASS") ? "검사 결과 확인 필요 · 벨트 정차 유지" : null,
+        _ => "현재 회차 검사 결과 확인 중 · 벨트 정차 유지"
+    };
     private long inspectionRevision, inspectionRead, photoRead;
     private bool publishingInspectionChoices, pinnedInspection;
     private string inspectionStatus = "검사 결과 대기";
@@ -180,7 +192,14 @@ public sealed partial class DashboardViewModel
             order = page.Orders.FirstOrDefault(row => row.CycleId == cycleId);
             cursor = page.NextCursor;
         }
-        if (order is null) return;
+        void PublishWaiting(LiveInspectionState state)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Plant?.CycleId != cycleId) return;
+            liveInspection = null;
+            liveInspectionState = state;
+        }
+        if (order is null) { PublishWaiting(LiveInspectionState.Waiting); return; }
         InspectionSelection? target = null;
         cursor = null;
         cursors.Clear();
@@ -189,19 +208,29 @@ public sealed partial class DashboardViewModel
             var page = await ReadHistoryPageAsync(server, order.OrderId, cursor, ct);
             var row = page.Events.OrderByDescending(row => row.RecordedAt)
                 .ThenByDescending(row => row.RecordId, StringComparer.Ordinal)
-                .FirstOrDefault(row => row.CycleId == cycleId && row.Kind != "INSPECTION_WHILE_HELD" &&
-                    Guid.TryParse(row.InspectionId, out _));
+                .FirstOrDefault(row => row.CycleId == cycleId &&
+                    (row.Kind == "REWORK_REQUESTED" ||
+                     ((row.Kind is "INSPECTION_PASS" or "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" or "INSPECTION_INDETERMINATE") &&
+                      Guid.TryParse(row.InspectionId, out _))));
+            // REWORK_REQUESTED references the previous attempt. It is a boundary, not a verdict.
+            if (row?.Kind == "REWORK_REQUESTED")
+            {
+                PublishWaiting(LiveInspectionState.ReworkPending);
+                return;
+            }
             if (row is not null)
                 target = new(Guid.Parse(order.OrderId), cycle, Guid.Parse(row.InspectionId!));
             cursor = page.NextCursor;
             if (cursor is not null && !cursors.Add(cursor)) throw new JsonException("이력 페이지 커서가 반복됩니다.");
         } while (target is null && cursor is not null);
-        if (target is null) return;
-        if (liveInspection is { } cached && target.Matches(cached)) return;
-        var result = target == inspectionTarget && Inspection is { } displayed && target.Matches(displayed)
-            ? displayed : await ReadInspectionAsync(server, target, ct);
+        if (target is null) { PublishWaiting(LiveInspectionState.Waiting); return; }
+        var result = await ReadInspectionAsync(server, target, ct);
         ct.ThrowIfCancellationRequested();
-        if (Plant?.CycleId == cycleId) liveInspection = result;
+        if (Plant?.CycleId == cycleId)
+        {
+            liveInspection = result;
+            liveInspectionState = LiveInspectionState.Ready;
+        }
     }
 
     public async Task<ArchivedInspectionPhoto?> InspectionImageAsync()
