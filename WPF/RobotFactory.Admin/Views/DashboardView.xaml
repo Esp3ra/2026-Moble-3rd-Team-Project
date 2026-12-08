@@ -334,6 +334,7 @@
      </ScrollViewer>
     </TabItem>
     <TabItem Header="재고">
+     <ScrollViewer x:Name="StockScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="12">
       <TextBlock Text="좌우 공용 부품 재고" Style="{StaticResource Heading}" />
       <ItemsControl ItemsSource="{Binding Stock}">
@@ -354,15 +355,17 @@
       <ComboBox ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanAdminister}" />
       <TextBlock Text="입고 수량" Margin="0,12,0,4" />
       <TextBox Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}" />
-      <Button Content="재입고 등록 · 최상위 관리자" Click="Restock_Click" IsEnabled="{Binding CanAdminister}" Margin="0,12" />
+      <Button x:Name="RegisterRestock" Content="재입고 등록 · 최상위 관리자" Click="Restock_Click" IsEnabled="{Binding CanAdminister}" Margin="0,12" />
       <TextBlock Text="같은 종류의 팔을 양쪽에 선택하면 공용 재고 2개를 차감합니다." FontSize="12" />
      </StackPanel>
+     </ScrollViewer>
     </TabItem>
     <TabItem Header="계정">
+     <ScrollViewer x:Name="AccountsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <Grid Margin="12">
       <Grid.RowDefinitions>
        <RowDefinition Height="Auto" />
-       <RowDefinition />
+       <RowDefinition Height="Auto" />
        <RowDefinition Height="Auto" />
       </Grid.RowDefinitions>
       <StackPanel>
@@ -376,7 +379,7 @@
        <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding NewRole}" IsEnabled="{Binding CanAdminister}" Margin="0,8" />
        <Button Content="계정 생성" Click="CreateAccount_Click" IsEnabled="{Binding CanAdminister}" />
       </StackPanel>
-      <ListBox x:Name="AccountList" Grid.Row="1" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount,Mode=TwoWay}" Margin="0,6" IsEnabled="{Binding CanAdminister}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox x:Name="AccountList" Grid.Row="1" Height="220" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount,Mode=TwoWay}" Margin="0,6" IsEnabled="{Binding CanAdminister}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
        <ListBox.ItemTemplate>
         <DataTemplate>
          <StackPanel Margin="0,2">
@@ -395,10 +398,11 @@
        <TextBlock Text="{Binding AccountStatus}" TextWrapping="Wrap" FontSize="12" />
        <Button x:Name="MoreAccounts" Content="계정 더 보기" Click="MoreAccounts_Click" IsEnabled="{Binding CanLoadMoreAccounts}" Margin="0,4,0,8" />
        <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding RoleToSet}" IsEnabled="{Binding CanAdminister}" />
-       <Button Content="선택 계정 권한 변경 · 세션 철회" Click="ChangeRole_Click" IsEnabled="{Binding CanChangeRole}" Margin="0,8" />
+       <Button x:Name="ChangeAccountRole" Content="선택 계정 권한 변경 · 세션 철회" Click="ChangeRole_Click" IsEnabled="{Binding CanChangeRole}" Margin="0,8" />
        <TextBlock Text="결산·설비 설정은 팀 승인 프로필 확정 후 활성화합니다." FontSize="12" />
       </StackPanel>
      </Grid>
+     </ScrollViewer>
     </TabItem>
     <TabItem Header="현장 확인">
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

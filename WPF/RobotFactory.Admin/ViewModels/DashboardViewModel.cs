@@ -355,6 +355,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             cancellation.ThrowIfCancellationRequested();
             if(unauthorized)return;
             connected=results.All(ok=>ok);plantFresh=results[1];
+            if (plantFresh)
+                await Receive("현재 회차 검사", () => UpdateLiveInspectionAsync(server, cancellation));
+            if (unauthorized) return;
             if(failures.Count==0)lastConnectedTime=DateTime.Now.ToString("HH:mm:ss");
             var lastStamp=lastConnectedTime is not null ? $" (마지막 갱신 {lastConnectedTime})" : "";
             ConnectionStatus=failures.Count==0 ? $"서버·DB 연결 · {lastConnectedTime} 갱신" : $"일부 조회 실패 · 마지막 수신 상태 유지{lastStamp} · "+string.Join(" / ",failures);
@@ -409,7 +412,6 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         if (page is null) return;
         await ReadChosenInspectionAsync();
         cancellation.ThrowIfCancellationRequested();
-        if (selected?.OrderId == id) await UpdateLiveInspectionAsync(server, cancellation);
     }
     private async Task ReadFramesAsync(CancellationToken cancellation)
     {

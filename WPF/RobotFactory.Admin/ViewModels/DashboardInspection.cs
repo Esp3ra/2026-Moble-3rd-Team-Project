@@ -168,7 +168,34 @@ public sealed partial class DashboardViewModel
     {
         var cycleId = Plant?.CycleId;
         if (Plant?.Stage != "INSPECTING" || !Guid.TryParse(cycleId, out var cycle)) return;
-        var target = InspectionChoices.FirstOrDefault(choice => choice.Target.CycleId == cycle)?.Target;
+        // The running cycle is independent of the filtered/selected order and its archive picker.
+        var order = loadedOrders.FirstOrDefault(row => row.CycleId == cycleId);
+        var cursor = nextCursor;
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        while (order is null && cursor is not null)
+        {
+            if (!cursors.Add(cursor)) throw new JsonException("주문 페이지 커서가 반복됩니다.");
+            var page = await api.RequestAsync<OrderPageV1>(server, AdminToken,
+                "orders?limit=50&cursor=" + Uri.EscapeDataString(cursor), null, ct);
+            order = page.Orders.FirstOrDefault(row => row.CycleId == cycleId);
+            cursor = page.NextCursor;
+        }
+        if (order is null) return;
+        InspectionSelection? target = null;
+        cursor = null;
+        cursors.Clear();
+        do
+        {
+            var page = await ReadHistoryPageAsync(server, order.OrderId, cursor, ct);
+            var row = page.Events.OrderByDescending(row => row.RecordedAt)
+                .ThenByDescending(row => row.RecordId, StringComparer.Ordinal)
+                .FirstOrDefault(row => row.CycleId == cycleId && row.Kind != "INSPECTION_WHILE_HELD" &&
+                    Guid.TryParse(row.InspectionId, out _));
+            if (row is not null)
+                target = new(Guid.Parse(order.OrderId), cycle, Guid.Parse(row.InspectionId!));
+            cursor = page.NextCursor;
+            if (cursor is not null && !cursors.Add(cursor)) throw new JsonException("이력 페이지 커서가 반복됩니다.");
+        } while (target is null && cursor is not null);
         if (target is null) return;
         if (liveInspection is { } cached && target.Matches(cached)) return;
         var result = target == inspectionTarget && Inspection is { } displayed && target.Matches(displayed)
