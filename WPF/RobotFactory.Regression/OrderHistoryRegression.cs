@@ -10,6 +10,7 @@ static partial class Program
     private static async Task RunOrderHistory()
     {
         await CheckOrderPaging();
+        await CheckSelectionDuringHistoryRead();
         using var wire = new OrderHistoryWire();
         using var http = new HttpClient(wire);
         var view = new DashboardViewModel(new FactoryApiClient(http))
@@ -29,8 +30,20 @@ static partial class Program
             view.OrderSearch = "BETA";
             Check(view.Orders.Single().Company == "Beta" && view.OrderCount.EndsWith("표시 1건"),
                 "case-insensitive company search applies inside the chosen status");
+            var beta = view.Orders.Single();
+            view.SelectedOrder = beta;
+            Check(view.CanCancel, "a visible queued order is cancellable before dispatch");
             view.OrderSearch = OrderHistoryWire.Key(3);
             Check(view.Orders.Single().Company == "Gamma", "order UUID search uses the loaded orders");
+            view.SelectedOrder = beta;
+            Check(view.SelectedOrder is null && !view.CanCancel, "a stale selection cannot restore a hidden order");
+            await view.CancelAsync(beta.OrderId);
+            view.SelectedOrder = view.Orders.Single();
+            await view.CancelAsync(beta.OrderId);
+            Check(view.CanCancel && wire.Inner.Posts == 0 && !wire.GammaCancelled, "a confirmation cannot cancel a different visible order");
+            await view.CancelAsync(OrderHistoryWire.Key(3));
+            Check(wire.GammaCancelled && view.SelectedOrder is null && view.Orders.Count == 0,
+                "confirming the current order saves the cancellation and removes it from the queue");
             view.OrderSearch = "";
             view.OrderState = "전체";
             view.SelectedOrder = view.Orders.Single(order => order.OrderId == wire.ActiveOrder);
@@ -123,6 +136,27 @@ static partial class Program
         }
     }
 
+    private static async Task CheckSelectionDuringHistoryRead()
+    {
+        using var wire = new OrderHistoryWire();
+        using var http = new HttpClient(wire);
+        var view = new DashboardViewModel(new FactoryApiClient(http))
+            { AdminToken = "test-only", OrderState = "전체", CameraTabVisible = false };
+        try
+        {
+            wire.HoldLatestPage = true;
+            var initialRefresh = view.StartAsync();
+            Check(wire.LatestPageToken is not null && !initialRefresh.IsCompleted, "the first history read is in flight");
+            view.SelectedOrder = view.Orders.Single(order => order.OrderId == wire.OldOrder);
+            Check(wire.LatestPageToken is { IsCancellationRequested: true }, "changing selection cancels the obsolete latest read");
+            await initialRefresh.WaitAsync(TimeSpan.FromSeconds(2));
+            await view.RefreshAsync();
+            Check(view.History.Single().OrderId == wire.OldOrder && !view.HistoryStatus.Contains("실패") &&
+                !view.ConnectionStatus.Contains("실패"), "the old request does not block or report an error for the new order");
+        }
+        finally { view.Stop(); }
+    }
+
     private static async Task CheckOrderPaging()
     {
         using var wire = new OrderHistoryWire { TotalOrders = 1001 };
@@ -136,6 +170,16 @@ static partial class Program
             for (var page = 2; page <= 20; page++) await view.LoadMoreAsync();
             Check(view.Orders.Count == 1000 && !view.CanLoadMore && view.OrderPagingStatus.Contains("조회 상한"),
                 "the order page cap reports loaded rows and leaves the server total unknown");
+            var pending = view.SelectedOrder!;
+            Check(view.CanAccept, "a visible pending order can be accepted");
+            view.OrderState = "QUEUED";
+            view.SelectedOrder = pending;
+            await view.AcceptAsync();
+            await view.CancelAsync();
+            Check(view.SelectedOrder is null && !view.CanAccept && !view.CanCancel && wire.Inner.Posts == 0,
+                "hiding the selected pending order disarms both writes");
+            view.OrderState = "전체";
+            Check(view.SelectedOrder is null, "returning to all statuses does not silently reselect the order");
             view.OrderSearch = OrderHistoryWire.Key(3001);
             Check(view.Orders.Count == 0 && view.OrderCount == "불러온 주문 1000건 · 표시 0건",
                 "search cannot claim a match beyond the loaded pages");
@@ -217,6 +261,9 @@ sealed class OrderHistoryWire : HttpMessageHandler
     public bool RequiresReview { get; set; }
     public List<string> ReconcilePosts { get; } = [];
     public bool NextPageStarted { get; private set; }
+    public bool HoldLatestPage { get; set; }
+    public CancellationToken? LatestPageToken { get; private set; }
+    public bool GammaCancelled { get; private set; }
 
     private readonly HttpMessageInvoker fallback;
     private TaskCompletionSource? nextPage;
@@ -264,9 +311,14 @@ sealed class OrderHistoryWire : HttpMessageHandler
             return Json(new OrderPageV1([
                 Order(ActiveOrder, "Alpha", "IN_PROGRESS", 1, ActiveCycle),
                 Order(Key(2), "Beta", "QUEUED", 8),
-                Order(Key(3), "Gamma", "QUEUED", 2),
+                Order(Key(3), "Gamma", GammaCancelled ? "CANCELLED" : "QUEUED", 2),
                 Order(OldOrder, "Old", "COMPLETED", null, OldCycle)
             ], null));
+        if (path == $"/api/v1/orders/{Key(3)}/cancel" && request.Method == HttpMethod.Post)
+        {
+            GammaCancelled = true;
+            return Json(Order(Key(3), "Gamma", "CANCELLED", 2));
+        }
         if (path == $"/api/v1/orders/{OldOrder}/history")
             return Json(new HistoryPageV1([
                 new(Key(16), OldOrder, OldCycle, OldCommandId, Key(81), Recorded, "TO_ASSEMBLY", "RECOVERY_REQUIRED", "과거 이력")
@@ -294,6 +346,12 @@ sealed class OrderHistoryWire : HttpMessageHandler
                 // Include the previous page's final record in this response as well.
             }
             else if (query != "?limit=50") throw new InvalidOperationException($"Unexpected history query {query}");
+            else if (HoldLatestPage)
+            {
+                HoldLatestPage = false;
+                LatestPageToken = ct;
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
             var page = rows.Skip(start).Take(50).ToList();
             var next = rows.Length > start + 50 ? Cursor(rows[start + 49]) : null;
             return Json(new

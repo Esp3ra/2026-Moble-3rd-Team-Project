@@ -89,16 +89,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
         server = address;
         dashboard = new DashboardViewModel { ServerAddress = address.ToString(), AdminToken = authenticated.Token,
             SessionAccountId = authenticated.Account.AccountId, IsSuperAdmin = authenticated.Account.Role == "SUPER_ADMIN", IsConveyorTrial = login.LoggedInForTrial };
-        dashboard.SessionExpired += () => EndSession("로그인이 해제되었거나 권한이 변경되었습니다. 다시 로그인하세요.");
+        dashboard.SessionExpired += ExpireSession;
         CurrentView = dashboard;
         NotifySession();
     }
+    private void ExpireSession() => EndSession("로그인이 해제되었거나 권한이 변경되었습니다. 다시 로그인하세요.");
+
     private void EndSession(string message)
     {
-        dashboard?.ClearSession();
+        var previous = dashboard;
         dashboard = null;
         session = null;
         server = null;
+        if (previous is not null)
+        {
+            previous.SessionExpired -= ExpireSession;
+            previous.ClearSession();
+        }
         login.SetStatus(message);
         CurrentView = login;
         NotifySession();

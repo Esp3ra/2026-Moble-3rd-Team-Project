@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using RobotFactory.Admin;
+using RobotFactory.Admin.Services;
 using RobotFactory.Admin.ViewModels;
 using RobotFactory.Admin.Views;
 
@@ -12,7 +13,7 @@ static partial class Program
 {
     static async Task RunLayout()
     {
-        using var wire = new MockServer();
+        using var wire = new MockServer { EnvironmentName = "SIMULATION" };
         using var http = new HttpClient(wire);
         var model = new DashboardViewModel(new RobotFactory.Admin.Services.FactoryApiClient(http))
             { AdminToken = "test-only", CameraTabVisible = false };
@@ -77,6 +78,8 @@ static partial class Program
         }
         finally { model.Stop(); }
 
+        await CheckDashboardWindowLifetime();
+
         // Optional offline render: no window is shown and no real server is used.
         if (Environment.GetEnvironmentVariable("MOBOT_UI_CAPTURE_DIR") is { Length: > 0 } output)
         {
@@ -109,6 +112,114 @@ static partial class Program
         }
     }
 
+    private static async Task CheckDashboardWindowLifetime()
+    {
+        using var wire = new OrderHistoryWire();
+        wire.Inner.VideoReady = true;
+        using var http = new HttpClient(wire);
+        var api = new FactoryApiClient(http);
+        DashboardViewModel NewSession() => new(api)
+            { AdminToken = "test-only", IsSuperAdmin = true, OrderState = "전체" };
+        var model = NewSession();
+        var view = CreateManagementView(model);
+        var owner = new Window { Content = view, Width = 1300, Height = 750, ShowInTaskbar = false };
+        owner.Show();
+        try
+        {
+            T Find<T>(string name) where T : FrameworkElement => (T)view.FindName(name);
+            void Click(string name) => Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var preview = Find<Grid>("QrPreview");
+            var historyPanel = Find<Border>("OrderHistoryPanel");
+            var historyList = Find<ListBox>("HistoryList");
+            var copy = Find<Button>("CopyHistoryIds");
+            var historyMore = Find<Button>("HistoryMoreButton");
+            var orders = Find<ListBox>("OrderList");
+            await Until(() => view.IsLoaded && model.History.Count == 50 && preview.DataContext is QrRoiViewModel { CanSetRoi: true });
+            var qr = (QrRoiViewModel)preview.DataContext;
+
+            var posts = wire.Inner.Posts;
+            Click("OpenOrderHistory");
+            var history = Window.GetWindow(historyPanel)!;
+            Check(history.Owner == owner && ReferenceEquals(historyPanel.DataContext, model), "history shares the owned dashboard model");
+            history.WindowState = WindowState.Minimized;
+            Click("OpenOrderHistory");
+            Check(Window.GetWindow(historyPanel) == history && history.WindowState == WindowState.Normal, "opening history again restores its original window");
+            history.Width = 640;
+            history.Height = 420;
+            history.UpdateLayout();
+            CheckControlBounds(historyMore, (FrameworkElement)history.Content);
+            CheckControlBounds(copy, (FrameworkElement)history.Content);
+            Click("HistoryMoreButton");
+            await Until(() => model.History.Count == 60 && !historyMore.IsEnabled);
+            var historyFilter = Find<ComboBox>("HistoryFilterPicker");
+            historyFilter.SetCurrentValue(ComboBox.SelectedItemProperty, "오류");
+            await Until(() => model.HistoryFilter == "오류" && historyList.Items.Count == 4);
+            historyList.SetCurrentValue(ListBox.SelectedItemProperty, model.History.Single(row => row.CommandId == wire.CommandId));
+            await Until(() => copy.IsEnabled && model.SelectedHistoryIds.Contains(wire.CommandId));
+            Check(model.ReconcileCommandId == wire.CommandId, "choosing history in its window still supplies the current command to management");
+
+            orders.SetCurrentValue(ListBox.SelectedItemProperty, model.Orders.Single(order => order.OrderId == wire.OldOrder));
+            await Until(() => model.History.Count == 1 && model.History[0].OrderId == wire.OldOrder);
+            Check(Window.GetWindow(historyPanel) == history && model.CycleInfo.Contains(wire.ActiveCycle) &&
+                model.ReconcileCommandId == "" && !copy.IsEnabled, "changing orders refreshes the open window and clears the previous command");
+            model.OrderState = "PENDING";
+            Check(model.History.Count == 0 && !Find<Button>("OpenOrderHistory").IsEnabled && !historyMore.IsEnabled &&
+                model.HistoryStatus.Contains("선택하세요"), "an empty filter clears the open history and disables its stale actions");
+            model.OrderState = "전체";
+            orders.SetCurrentValue(ListBox.SelectedItemProperty, model.Orders.Single(order => order.OrderId == wire.OldOrder));
+
+            history.Close();
+            Check(Find<Border>("HistoryHost").Child == historyPanel, "closing history returns the original controls to its host");
+            Click("OpenOrderHistory");
+            var reopenedHistory = Window.GetWindow(historyPanel)!;
+            Check(reopenedHistory != history && reopenedHistory.Owner == owner, "history can reopen with the same controls");
+
+            view.ShowManagementWindow();
+            var management = Window.GetWindow(Find<TabControl>("ManagementTabs"))!;
+            Click("OpenQrRoi");
+            var roi = owner.OwnedWindows.OfType<Window>().Single(window => window.Content is QrRoiView);
+            Click("OpenQrRoi");
+            Check(owner.OwnedWindows.OfType<Window>().Count(window => window.Content is QrRoiView) == 1 &&
+                ReferenceEquals(((FrameworkElement)roi.Content).DataContext, qr), "QR preview and popup share one viewer");
+            roi.Close();
+            Check(qr.CanSetRoi && ReferenceEquals(preview.DataContext, qr), "closing the QR popup keeps the visible preview running");
+            Click("OpenQrRoi");
+            roi = owner.OwnedWindows.OfType<Window>().Single(window => window.Content is QrRoiView);
+
+            model.ClearSession();
+            Check(!management.IsVisible && !reopenedHistory.IsVisible && !roi.IsVisible && roi.Content is null &&
+                preview.DataContext is null && !qr.CanSetRoi && model.Cam1 is null,
+                "local logout teardown closes the windows and disposes the camera viewer");
+            Check(wire.Inner.Posts == posts && wire.ReconcilePosts.Count == 0, "opening and closing windows produces no writes");
+
+            model = NewSession();
+            var revoked = model;
+            revoked.SessionExpired += revoked.ClearSession;
+            view.DataContext = revoked;
+            await Until(() => revoked.SelectedOrder is not null && preview.DataContext is QrRoiViewModel { CanSetRoi: true });
+            var secondQr = (QrRoiViewModel)preview.DataContext!;
+            Check(!ReferenceEquals(qr, secondQr), "a new session has its own live camera viewer");
+            Click("OpenOrderHistory");
+            view.ShowManagementWindow();
+            Click("OpenQrRoi");
+            wire.Inner.Fail = "plant";
+            wire.Inner.Unauthorized = true;
+            await revoked.RefreshAsync();
+            await Until(() => revoked.AdminToken == "");
+            Check(owner.OwnedWindows.Count == 0 && preview.DataContext is null && !secondQr.CanSetRoi &&
+                wire.Inner.Posts == posts, "mock HTTP 401 closes all panels and cancels camera polling");
+        }
+        finally { owner.Close(); }
+    }
+
+    private static void CheckControlBounds(FrameworkElement control, FrameworkElement surface)
+    {
+        var bounds = control.TransformToAncestor(surface).TransformBounds(new Rect(control.RenderSize));
+        Check(control.Visibility == Visibility.Visible && bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -1 && bounds.Top >= -1 &&
+            bounds.Right <= surface.ActualWidth + 1 && bounds.Bottom <= surface.ActualHeight + 1,
+            $"{control.Name} stays within the visible surface: {bounds}");
+    }
+
     static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T match) yield return match;
@@ -125,10 +236,10 @@ static partial class Program
         try
         {
             var surface = (FrameworkElement)shell.Content;
-            void Layout()
+            void Layout(double width = 1920, double height = 1080)
             {
-                surface.Measure(new Size(1920, 1040));
-                surface.Arrange(new Rect(0, 0, 1920, 1040));
+                surface.Measure(new Size(width, height));
+                surface.Arrange(new Rect(0, 0, width, height));
                 surface.UpdateLayout();
             }
             Layout();
@@ -142,6 +253,21 @@ static partial class Program
             Check(Math.Abs(content.TranslatePoint(new Point(), surface).Y - initialY) < .1,
                 "short/long refresh warnings must not resize the overall dashboard");
             var dashboard = VisualChildren<DashboardView>(surface).Single();
+            var panelNames = new[] { "DeviceStatusCard", "ProcessStatusCard", "OrdersCard", "SelectedOrderColumn", "CamerasCard", "OperatorInfoCard" };
+            var panels = panelNames.Select(name => (FrameworkElement)dashboard.FindName(name)).ToArray();
+            foreach (var (width, height) in new[] { (1920, 1080), (1280, 720), (1024, 640), (1920, 1080) })
+            {
+                Layout(width, height);
+                foreach (var panel in panels)
+                    CheckControlBounds(panel, surface);
+                var bounds = panels.Select(panel => panel.TransformToAncestor(surface).TransformBounds(new Rect(panel.RenderSize))).ToArray();
+                Check(bounds[0].Right <= bounds[1].Left + 1 && bounds[0].Width < bounds[1].Width,
+                    "narrow equipment status and wider live process stay side by side");
+                for (var index = 2; index < bounds.Length - 1; index++)
+                    Check(bounds[index].Right <= bounds[index + 1].Left + 1, "dashboard columns remain in order without overlap");
+                CheckControlBounds((Button)dashboard.FindName("OpenOrderHistory"), surface);
+                CheckControlBounds((Button)shell.FindName("GlobalPauseButton"), surface);
+            }
             var camera = (FrameworkElement)dashboard.FindName("CameraGrid");
             var qrStatus = (TextBlock)dashboard.FindName("QrStatusText");
             var feedback = (TextBlock)dashboard.FindName("OperationFeedbackText");

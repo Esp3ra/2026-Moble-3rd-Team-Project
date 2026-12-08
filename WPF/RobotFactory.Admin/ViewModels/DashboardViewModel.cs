@@ -55,10 +55,23 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     private string? completedConveyorCycle;
     private readonly Dictionary<string,Guid> requestIds=[];
     private AdminOrderV1? selected;
+    private string adminToken = "";
     public string ServerAddress {get;set;}=Environment.GetEnvironmentVariable("MOBOT_API_URL") ?? "http://127.0.0.1:8000";
-    public string AdminToken {get;set;}="";
+    public string AdminToken
+    {
+        get => adminToken;
+        set
+        {
+            if (adminToken == value) return;
+            adminToken = value;
+            Notify(nameof(HasSession));
+            Notify(nameof(HasSelectedOrder));
+            Notify(nameof(CanOpenManagement));
+        }
+    }
     public bool IsSuperAdmin {get;set;}
-    public bool CanOpenManagement => IsSuperAdmin && !string.IsNullOrEmpty(AdminToken);
+    internal bool HasSession => !string.IsNullOrWhiteSpace(AdminToken);
+    public bool CanOpenManagement => IsSuperAdmin && HasSession;
     public event Action? SessionExpired;
     public void ReportSessionExpired()=>SessionExpired?.Invoke();
     public ObservableCollection<AdminOrderV1> Orders {get;}=[];
@@ -172,7 +185,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         }
     }
 
-    public string CycleInfo => Plant?.CycleId is {} cycle ? $"회차 {cycle}"
+    public string CycleInfo => Plant?.CycleId is {} cycle ? $"운전 회차 {cycle}"
         : ShowingLastCompletion ? $"완료한 컨베이어 회차 {completedConveyorCycle}"
         : "회차 대기";
     public string PalletCount => $"팔레트 {Pallets.Count}개";
@@ -209,8 +222,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             return $"현재 회차 · {QrLocation} {status} · 시도 {qr.Attempt}/3";
         }
     }
-    public bool CanAccept => connected && !busy && selected?.FactoryStatus=="PENDING";
-    public bool CanCancel => connected && !busy && selected is { CycleId:null } && selected.FactoryStatus is "PENDING" or "QUEUED";
+    public bool HasSelectedOrder => HasSession && !publishingOrders && selected is not null;
+    public bool CanAccept => HasSelectedOrder && connected && !busy && selected?.FactoryStatus=="PENDING";
+    public bool CanCancel => HasSelectedOrder && connected && !busy && selected is { CycleId:null } && selected.FactoryStatus is "PENDING" or "QUEUED";
     public bool CanStart => connected && !busy && Plant?.State=="READY";
     public bool CanPause => plantFresh && !busy && Plant?.State is "READY" or "RUNNING" or "NOT_READY";
     public bool CanResume => connected && !busy && Plant?.State=="PAUSED" && !(IsConveyorTrial && Plant.Stage=="PICKING_UP");
@@ -231,6 +245,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         set
         {
             if (publishingOrders) return;
+            if (value is not null && !Orders.Contains(value)) return;
             var changed = selected?.OrderId != value?.OrderId;
             selected = value;
             if (changed)
@@ -239,6 +254,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                 ResetOrderHistory();
             }
             Notify();
+            Notify(nameof(HasSelectedOrder));
             NotifyAll();
         }
     }
@@ -247,6 +263,11 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         api=client ?? new();
         timer.Tick+=async(_,_)=>await RefreshAsync();
     }
+    internal QrRoiViewModel? CreateQrViewer() =>
+        HasSession && Uri.TryCreate(ServerAddress, UriKind.Absolute, out var address) && address.Scheme is "http" or "https"
+            ? new QrRoiViewModel(address, AdminToken, ReportSessionExpired, api, IsSuperAdmin)
+            : null;
+
     public async Task StartAsync()
     {
         Stop();
@@ -526,7 +547,20 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         finally{busy=false;NotifyAll();}
     }
     public Task AcceptAsync()=>CanAccept && selected is { } order ? ActAsync("accept:"+order.OrderId,async(id,ct)=>{await api.RequestAsync<AdminOrderV1>(new Uri(ServerAddress),AdminToken,$"orders/{order.OrderId}/accept",new{request_id=id},ct);ActionStatus="제작 수락을 저장했습니다.";}):Task.CompletedTask;
-    public Task CancelAsync()=>CanCancel && selected is { } order ? ActAsync("cancel:"+order.OrderId,async(id,ct)=>{await api.RequestAsync<AdminOrderV1>(new Uri(ServerAddress),AdminToken,$"orders/{order.OrderId}/cancel",new{request_id=id},ct);ActionStatus="주문 취소·재고 복구를 저장했습니다.";}):Task.CompletedTask;
+    public Task CancelAsync() => CancelAsync(selected?.OrderId);
+
+    public Task CancelAsync(string? confirmedOrderId)
+    {
+        if (!CanCancel || selected is not { } order || order.OrderId != confirmedOrderId)
+            return Task.CompletedTask;
+
+        return ActAsync("cancel:" + order.OrderId, async (id, ct) =>
+        {
+            await api.RequestAsync<AdminOrderV1>(new Uri(ServerAddress), AdminToken,
+                $"orders/{order.OrderId}/cancel", new { request_id = id }, ct);
+            ActionStatus = "주문 취소·재고 복구를 저장했습니다.";
+        });
+    }
     public Task PlantActionAsync(string action)
     {
         var permitted=action switch { "START"=>CanStart, "PAUSE"=>CanPause, "RESUME"=>CanResume, _=>false };
