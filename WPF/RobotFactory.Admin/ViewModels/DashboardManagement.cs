@@ -166,9 +166,17 @@ public sealed partial class DashboardViewModel
     {
         Accounts.Clear();
         SelectedAccount = null;
+        NewLoginId = "";
+        NewDisplayName = "";
+        NewRole = "ADMIN";
+        RoleToSet = "ADMIN";
         accountCursor = accountError = null;
         accountPages = 1;
         accountCursors.Clear();
+        Notify(nameof(NewLoginId));
+        Notify(nameof(NewDisplayName));
+        Notify(nameof(NewRole));
+        Notify(nameof(RoleToSet));
         NotifyAccounts();
     }
 
