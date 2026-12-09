@@ -38,7 +38,9 @@ def install(app):
         db.execute("INSERT OR IGNORE INTO V1_META VALUES('database_scope',?)",(scope,))
         row=db.execute("SELECT value FROM V1_META WHERE key='database_scope'").fetchone()
         require(row[0]==scope,'현재 모드와 DB 범위가 다릅니다.',409,'CONFLICT')
-    clients={device:SimDevice(device,execution_mode=arm_execution.mode) for device in DEVICES} if mode=='SIMULATION' else {
+    clients={device:SimDevice(device,execution_mode=arm_execution.mode,
+                             rework_enabled=bool(arm_execution.config.get('allowed_rework')))
+             for device in DEVICES} if mode=='SIMULATION' else {
         device:HttpDevice(device,config) for device,config in settings.get('devices',{}).items() if device in DEVICES
     }
     vision=PcVision(app,app.config['V1_MODE']=='SIMULATION')

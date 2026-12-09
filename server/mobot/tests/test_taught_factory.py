@@ -409,5 +409,109 @@ class TaughtFactoryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM V1_COMMANDS WHERE action='ASSEMBLE'").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT count(*) FROM V1_VISION_JOBS WHERE action='LOCATE'").fetchone()[0],0)
 
+    def allow_left_rework(self):
+        configured=settings()
+        configured['arm']['allowed_rework']=[{'spec':SPEC,'slot':'LEFT'}]
+        self.engine.arm_execution=ArmExecution(configured)
+        self.engine.clients['ARM'].rework_enabled=True
+
+    @staticmethod
+    def missing_left(data):
+        data['left']=dict(observation='MISSING',observed_id=None,confidence=None)
+
+    def test_missing_unapproved_part_stays_at_inspection(self):
+        self.engine.vision.inspection_override=self.missing_left
+        self.prepare();self.start();self.tick(40)
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT json_extract(body,'$.verdict') FROM V1_INSPECTIONS").fetchone()[0],
+                             'PART_MISSING')
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
+
+    def test_missing_with_unreadable_qr_does_not_start_rework(self):
+        self.allow_left_rework()
+        def inspect(data):
+            self.missing_left(data)
+            data['qr_read']=None
+        self.engine.vision.inspection_override=inspect
+        self.prepare();self.start();self.tick(40)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
+
+    def test_missing_with_other_unknown_slot_does_not_start_rework(self):
+        self.allow_left_rework()
+        def inspect(data):
+            self.missing_left(data)
+            data['right']=dict(observation='UNKNOWN',observed_id=None,confidence=None)
+        self.engine.vision.inspection_override=inspect
+        self.prepare();self.start();self.tick(40)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
+
+    def test_missing_without_spare_part_does_not_start_rework(self):
+        self.allow_left_rework()
+        self.engine.vision.inspection_override=self.missing_left
+        self.prepare()
+        with closing(connect(self.path)) as db,db:
+            db.execute("UPDATE V1_STOCK SET available_units=0 WHERE stock_key='ARM_2'")
+        self.start();self.tick(40)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM V1_HISTORY WHERE kind='REWORK_OUT_OF_STOCK'").fetchone())
+
+    def run_with_rework_submit_error(self,error):
+        self.allow_left_rework()
+        self.engine.vision.inspection_override=self.missing_left
+        arm=self.engine.clients['ARM']
+        original=arm.submit
+        submissions=[]
+        def submit(command,boot):
+            if command['action']!=contracts.REWORK_ACTION:return original(command,boot)
+            submissions.append(command['command_id'])
+            raise error
+        with patch.object(arm,'submit',side_effect=submit):
+            self.prepare();self.start();self.tick(45)
+        self.assertEqual(len(submissions),1)
+        self.assertNotIn(submissions[0],arm.records)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone())
+            command=db.execute('SELECT * FROM V1_COMMANDS WHERE command_id=?',(submissions[0],)).fetchone()
+            self.assertEqual(command['action'],contracts.REWORK_ACTION)
+            return command
+
+    def test_rework_submit_refusal_releases_its_reservation_exactly_once(self):
+        error=Fault(422,'STALE_CALIBRATION','ARM profile differs')
+        command=self.run_with_rework_submit_error(error)
+        self.assertEqual(command['state'],'FAILED')
+        with self.app.app_context():
+            self.engine.reject_unaccepted_command(command,error,release_rework=True)
+        with closing(connect(self.path)) as db:
+            stock=db.execute("SELECT available_units FROM V1_STOCK WHERE stock_key='ARM_2'").fetchone()[0]
+            reservation=db.execute('SELECT stock_key,released_at FROM V1_REWORK_STOCK WHERE command_id=?',
+                                   (command['command_id'],)).fetchone()
+            self.assertEqual(stock,7)
+            self.assertEqual(reservation['stock_key'],'ARM_2')
+            self.assertIsNotNone(reservation['released_at'])
+
+    def test_rework_submit_timeout_keeps_the_reservation_for_reconciliation(self):
+        command=self.run_with_rework_submit_error(TimeoutError('ARM reply was lost'))
+        self.assertEqual(command['state'],'UNKNOWN')
+        with closing(connect(self.path)) as db:
+            stock=db.execute("SELECT available_units FROM V1_STOCK WHERE stock_key='ARM_2'").fetchone()[0]
+            reservation=db.execute('SELECT stock_key,released_at FROM V1_REWORK_STOCK WHERE command_id=?',
+                                   (command['command_id'],)).fetchone()
+            self.assertEqual(stock,6)
+            self.assertEqual(reservation['stock_key'],'ARM_2')
+            self.assertIsNone(reservation['released_at'])
+
+    def test_second_missing_result_holds_after_one_rework(self):
+        self.allow_left_rework()
+        self.engine.vision.inspection_override=self.missing_left
+        self.prepare();self.start();self.tick(70)
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM V1_COMMANDS WHERE action='REWORK_PART'").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone())
+            results=db.execute("SELECT json_extract(body,'$.verdict') FROM V1_INSPECTIONS ORDER BY attempt_number").fetchall()
+            self.assertEqual([row[0] for row in results],['PART_MISSING','PART_MISSING'])
+
 
 if __name__=='__main__':unittest.main()

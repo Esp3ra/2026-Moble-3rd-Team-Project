@@ -5,13 +5,21 @@ TAUGHT_MODE = 'taught_joint_v1'
 TAUGHT_CAPABILITY = 'TAUGHT_JOINT_V1'
 TAUGHT_PARTS = ('BODY', 'HEAD', 'LEFT', 'RIGHT')
 TAUGHT_COMPLETED = 'ARM_TAUGHT_SEQUENCE_COMPLETED'
+REWORK_ACTION = 'REWORK_PART'
+REWORK_CAPABILITY = 'TAUGHT_PART_REWORK_V1'
+REWORK_COMPLETED = 'ARM_REWORK_PART_COMPLETED'
+REWORK_SLOTS = {'HEAD': ('head', 'target_head_id'), 'LEFT': ('left', 'target_arm_l_id'),
+                'RIGHT': ('right', 'target_arm_r_id')}
+TAUGHT_EVIDENCE = {'standby_verified': True, 'controller_execution_completed': True,
+                   'physical_assembly_verified': False}
 
 EVENT_RULES={
  'PALLET_DISPENSED':('LINE','DISPENSE',{'evidence':('SENSOR','TIMER','OPERATOR')}),
  'ASSEMBLY_STATION_STOPPED':('LINE','MOVE_TO_ASSEMBLY',{'ir1_detected':True,'belt_command':'STOPPED'}),
  'PICKUP_STATION_STOPPED':('LINE','MOVE_TO_PICKUP',{'ir2_detected':True,'belt_command':'STOPPED'}),
  'ARM_STANDBY_AFTER_ASSEMBLY':('ARM','ASSEMBLE',{'standby_verified':True,'assembly_steps_verified':True}),
- TAUGHT_COMPLETED:('ARM','ASSEMBLE',{'standby_verified':True,'controller_execution_completed':True,'physical_assembly_verified':False}),
+ TAUGHT_COMPLETED:('ARM','ASSEMBLE',TAUGHT_EVIDENCE),
+ REWORK_COMPLETED:('ARM',REWORK_ACTION,TAUGHT_EVIDENCE),
  'LIFT_FINISHED':('AGV','PICK_UP',{'station':1,'fork_target_deg':110,'fork_moving':False}),
  'INSPECTION_ARRIVED':('AGV','GO_TO_INSPECTION',{'state':'inspecting'}),
  'DESTINATION_ARRIVED':('AGV','DELIVER',{'destination':(3,4,5,6,7)}),
@@ -49,7 +57,7 @@ def device_status(data,device=None):
     if 'capabilities' in data:
         capabilities=data['capabilities']
         require(data['device_id']=='ARM' and isinstance(capabilities,list)
-                and all(c in (REFRESH_CAPABILITY,TAUGHT_CAPABILITY) for c in capabilities)
+                and all(c in (REFRESH_CAPABILITY,TAUGHT_CAPABILITY,REWORK_CAPABILITY) for c in capabilities)
                 and len(capabilities)==len(set(capabilities)),'장비 기능 목록 오류')
     require(data['device_id'] in DEVICES and (device is None or data['device_id']==device),'장비 ID가 다릅니다.',403,'FORBIDDEN')
     identifier(data['boot_id'])
@@ -113,6 +121,14 @@ def command(data):
             require(params['pose_policy']=='REFRESH_BETWEEN_PARTS' and valid_order(params['part_order']),'부품 장착 정책 또는 순서 오류')
             pose_set(params['initial_poses'])
         else:pose_set(params)
+    elif action==REWORK_ACTION:
+        object_fields(params,('execution_mode','route_id','route_sha256','spec','slot',
+                              'previous_inspection_id','assembly_command_id'))
+        require(is_taught(params) and isinstance(params['slot'],str) and params['slot'] in REWORK_SLOTS,
+                '티칭 재작업 부위 또는 실행 방식 오류')
+        route_identity(params['route_id'],params['route_sha256'])
+        spec(params['spec'])
+        identifier(params['previous_inspection_id']);identifier(params['assembly_command_id'])
     elif action in ('DELIVER','UNLOAD'):
         object_fields(params,('destination','inspection_id'))
         require(type(params['destination']) is int and params['destination'] in (3,4,5),'목적지 오류')
@@ -161,11 +177,17 @@ def event(data):
         done=detail['completed_parts']
         require(isinstance(done,list) and len(done)<=2 and all(p in PARTS and done.count(p)==1 for p in done),'장착 완료 순서 오류')
         require(detail['next_part'] in PARTS and detail['next_part'] not in done and detail['gripper_clear'] is True,'다음 부품·집게 상태 오류')
-    elif kind==TAUGHT_COMPLETED:
+    elif kind in (TAUGHT_COMPLETED,REWORK_COMPLETED):
         require(data['device_id']=='ARM' and data['cycle_id'] is not None and data['command_id'] is not None,'티칭 완료 회차·명령 오류',422,'CONFLICT')
-        object_fields(detail,('route_id','route_sha256','completed_parts','standby_verified','controller_execution_completed','physical_assembly_verified'))
+        common=('route_id','route_sha256',*TAUGHT_EVIDENCE)
+        if kind==TAUGHT_COMPLETED:
+            object_fields(detail,(*common,'completed_parts'))
+            require(detail['completed_parts']==list(TAUGHT_PARTS),'티칭 전체 부품 실행 완료가 필요합니다.')
+        else:
+            object_fields(detail,(*common,'slot','previous_inspection_id'))
+            require(isinstance(detail['slot'],str) and detail['slot'] in REWORK_SLOTS,'재작업 완료 부위 오류')
+            identifier(detail['previous_inspection_id'])
         route_identity(detail['route_id'],detail['route_sha256'])
-        require(detail['completed_parts']==list(TAUGHT_PARTS),'티칭 전체 부품 실행 완료가 필요합니다.')
         for key,wanted in EVENT_RULES[kind][2].items():
             require(type(detail[key]) is bool and detail[key] is wanted,'티칭 실행과 실물 검증 증거를 구분하세요.',422,'CONFLICT')
     elif kind in EVENT_RULES:

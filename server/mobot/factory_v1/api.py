@@ -385,7 +385,7 @@ def create_api():
             # A taught route is one physical attempt per cycle. Its operator
             # observation is audited, but fresh-cycle recovery is not approved
             # here and must not silently become a same-cycle retry.
-            taught_assembly=(row['device_id']=='ARM' and row['action']=='ASSEMBLE'
+            taught_assembly=(row['device_id']=='ARM' and row['action'] in ('ASSEMBLE',contracts.REWORK_ACTION)
                             and contracts.is_taught(json.loads(row['params'])))
             resolved=False
             if available:

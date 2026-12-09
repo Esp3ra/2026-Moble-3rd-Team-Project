@@ -144,10 +144,14 @@ def address_hub(address):
     raise Fault(422,'INVALID_ADDRESS','배송 주소의 시·도 권역을 확인하세요.')
 
 
+def part_stock_key(code):
+    return code if code.startswith('H') else 'ARM_'+code[-1]
+
+
 def stock_need(value):
     needs={'BODY':1,value['target_head_id']:1}
     for slot in ('target_arm_l_id','target_arm_r_id'):
-        key='ARM_'+value[slot][-1]
+        key=part_stock_key(value[slot])
         needs[key]=needs.get(key,0)+1
     return needs
 

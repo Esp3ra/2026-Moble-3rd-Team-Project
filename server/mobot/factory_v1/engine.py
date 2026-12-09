@@ -9,11 +9,19 @@ TRANSITIONS={
  'DISPENSE':('DISPENSING','TO_ASSEMBLY','LINE','MOVE_TO_ASSEMBLY'),
  'MOVE_TO_ASSEMBLY':('TO_ASSEMBLY','WAIT_FEED_QR',None,None),
  'ASSEMBLE':('ASSEMBLING','INSPECTING',None,None),
+ contracts.REWORK_ACTION:('ASSEMBLING','INSPECTING',None,None),
  'MOVE_TO_PICKUP':('TO_PICKUP','PICKING_UP','AGV','PICK_UP'),
  'PICK_UP':('PICKING_UP','DELIVERING','AGV','DELIVER'),
  'DELIVER':('DELIVERING','UNLOADING','AGV','UNLOAD'),
  'UNLOAD':('UNLOADING','RETURNING','AGV','RETURN_STANDBY'),
  'RETURN_STANDBY':('RETURNING','CLOSED',None,None)}
+
+# These structured submit responses come from rejection before the ARM journals a command.
+REWORK_SUBMIT_REFUSALS = {
+    (400,'BAD_REQUEST'), (401,'UNAUTHORIZED'), (403,'FORBIDDEN'),
+    (409,'STALE_CYCLE'), (409,'BAD_TRANSITION'),
+    (422,'STALE_CALIBRATION'), (422,'UNSUPPORTED_VERSION'),
+}
 
 
 class Engine:
@@ -261,6 +269,10 @@ class Engine:
                     self._hold(db,'티칭 완료 경로 버전이 명령과 다릅니다.','ARM',command['command_id']);return False
             elif 'part_order' in params and not {1,2} <= placements.accepted_indices(db,command['command_id']):
                 self._hold(db,'부품 사이 CAM2 좌표 수락 이력이 부족합니다.','ARM',command['command_id']);return False
+        elif expected==contracts.REWORK_ACTION:
+            params=json.loads(command['params'])
+            if any(event['data'][key]!=params[key] for key in ('route_id','route_sha256','slot','previous_inspection_id')):
+                self._hold(db,'재작업 완료의 경로·부위·이전 검사 ID가 다릅니다.','ARM',command['command_id']);return False
         if command['state']=='COMPLETED':return True
         if expected in ('DELIVER','UNLOAD') and event['data']['destination']!=json.loads(command['params'])['destination']:
             self._hold(db,'배송 또는 하역 목적지가 다릅니다.',event['device_id'],command['command_id']);return False
@@ -303,7 +315,7 @@ class Engine:
         elif action=='MOVE_TO_ASSEMBLY':
             qr=dict(read_id=uid(),attempt=0,state='READING')
             db.execute('UPDATE V1_CYCLES SET qr=?,qr_due=? WHERE cycle_id=?',(dump(qr),self.clock(),cycle['cycle_id']))
-        elif action=='ASSEMBLE':
+        elif action in ('ASSEMBLE',contracts.REWORK_ACTION):
             self.start_inspection(db,cycle,event['command_id'])
         elif action=='RETURN_STANDBY':
             order=find_order(db,cycle['order_id'])
@@ -421,7 +433,12 @@ class Engine:
             self.stage(db,cycle,'TO_PICKUP')
             self.queue(db,'LINE',cycle['cycle_id'],'MOVE_TO_PICKUP')
             message='검사 합격 저장 · IR2 이송 요청'
-        elif (not self.arm_execution.taught and self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1
+        elif self.arm_execution.taught:
+            history(db,cycle,'INSPECTION_'+verdict,'검사 결과 저장 · 벨트 정차 유지',inspection_id=inspection_id)
+            if reasons==['PART_MISSING'] and inspection['attempt_number']==1:
+                self.request_missing_rework(db,cycle,inspection,data,json.loads(order['spec']))
+            return True
+        elif (self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1
               and set(reasons)&{'PART_MISSING','WRONG_PART'} and 'QR_MISMATCH' not in reasons):
             # A single simulated rework demonstrates the correlation. Real rework has no approved command contract yet.
             self.stage(db,cycle,'ASSEMBLING')
@@ -431,6 +448,70 @@ class Engine:
             message='검사 결과 저장 · 벨트 정차 유지 · 현장 확인 필요'
         history(db,self.cycle(db),'INSPECTION_'+verdict,message,inspection_id=inspection_id)
         return True
+
+    def request_missing_rework(self,db,cycle,inspection,data,specification):
+        if data['qr_read']!=cycle['pallet_id']:return
+        missing=[slot for slot,(key,_) in contracts.REWORK_SLOTS.items() if data[key]['observation']=='MISSING']
+        if len(missing)!=1 or not inspection['source_command_id']:return
+        slot=missing[0]
+        params=self.arm_execution.rework_params(specification,slot,inspection['inspection_id'],inspection['source_command_id'])
+        if params is None or not self.rework_at_ir1(db,cycle,params):return
+        code=specification[contracts.REWORK_SLOTS[slot][1]]
+        extra=db.execute('SELECT available_units FROM V1_STOCK WHERE stock_key=?',(part_stock_key(code),)).fetchone()
+        if not extra or extra[0]<1:
+            history(db,cycle,'REWORK_OUT_OF_STOCK','보충 부품 재고 부족 · 벨트 정차 유지',inspection_id=inspection['inspection_id'])
+            return
+        self.stage(db,cycle,'ASSEMBLING')
+        command_id=self.queue(db,'ARM',cycle['cycle_id'],contracts.REWORK_ACTION,params)
+        history(db,self.cycle(db),'REWORK_REQUESTED',f'{slot} 부위 {code} 한 개 장착 요청',command_id,inspection['inspection_id'])
+
+    def rework_at_ir1(self,db,cycle,params):
+        if not cycle or cycle['inspection_id']!=params['previous_inspection_id']:return False
+        for device,action in (('LINE','MOVE_TO_ASSEMBLY'),('ARM','ASSEMBLE')):
+            row=db.execute('SELECT boot_id,status FROM V1_DEVICES WHERE device_id=?',(device,)).fetchone()
+            if not row:return False
+            status=json.loads(row['status'])
+            if not status['online'] or status['state']!='IDLE' or status['mode']!='AUTO' or status['active_command_id']:
+                return False
+            last=status['last_completed_command_id']
+            if device=='ARM' and (last!=params['assembly_command_id']
+                                  or contracts.REWORK_CAPABILITY not in status.get('capabilities',[])):
+                return False
+            if not db.execute("SELECT 1 FROM V1_COMMANDS WHERE command_id=? AND cycle_id=? AND device_id=? "
+                              "AND action=? AND state='COMPLETED' AND expected_boot_id=? AND result_event_id IS NOT NULL",
+                              (last,cycle['cycle_id'],device,action,row['boot_id'])).fetchone():
+                return False
+        return True
+
+    def reserve_rework_part(self,db,command):
+        cycle=self.cycle(db)
+        params=json.loads(command['params'])
+        approved=self.arm_execution.rework_params(params['spec'],params['slot'],params['previous_inspection_id'],
+                                                  params['assembly_command_id'])
+        require(approved==params,'승인한 재작업 주문·부위·경로가 변경됐습니다.',422,'STALE_CALIBRATION','OPERATOR')
+        require(cycle and cycle['cycle_id']==command['cycle_id'] and cycle['stage']=='ASSEMBLING'
+                and self.rework_at_ir1(db,cycle,params),'IR1 정차·기존 조립 완료 상태를 다시 확인하세요.',
+                422,'BAD_TRANSITION','OPERATOR')
+        code=params['spec'][contracts.REWORK_SLOTS[params['slot']][1]]
+        stock_key=part_stock_key(code)
+        used=db.execute('UPDATE V1_STOCK SET available_units=available_units-1 '
+                        'WHERE stock_key=? AND available_units>0',(stock_key,)).rowcount
+        require(used==1,'재작업에 사용할 추가 부품이 없습니다.',422,'OUT_OF_STOCK','OPERATOR')
+        db.execute('INSERT INTO V1_REWORK_STOCK(command_id,stock_key) VALUES(?,?)',(command['command_id'],stock_key))
+
+    def reject_unaccepted_command(self,row,error,release_rework=False):
+        with transaction() as db:
+            self.assert_owner(db)
+            changed=db.execute("UPDATE V1_COMMANDS SET state='FAILED',error=?,updated_at=? "
+                               "WHERE command_id=? AND state IN ('ACCEPTED','RUNNING','UNKNOWN') AND result_event_id IS NULL",
+                               (dump(error.body),now(),row['command_id'])).rowcount
+            if not changed:return
+            if release_rework:
+                reserved=db.execute('UPDATE V1_REWORK_STOCK SET released_at=? WHERE command_id=? '
+                                    'AND released_at IS NULL RETURNING stock_key',(now(),row['command_id'])).fetchone()
+                if reserved:
+                    db.execute('UPDATE V1_STOCK SET available_units=available_units+1 WHERE stock_key=?',(reserved[0],))
+            self._hold(db,f"{row['action']} 거절 · {error}",row['device_id'],row['command_id'])
 
     def retry_qr(self,actor,cycle_id,data):
         object_fields(data,('request_id','action','previous_read_id'))
@@ -485,6 +566,7 @@ class Engine:
                 if not control and plant['state']!='RUNNING' and not row['attempted']:continue
                 client=self.clients.get(row['device_id'])
                 if client is None:continue
+                submitting_rework=False
                 try:
                     if not row['attempted']:
                         with transaction() as db:
@@ -492,8 +574,11 @@ class Engine:
                             current_state=db.execute('SELECT state FROM V1_PLANT').fetchone()[0]
                             if not control and current_state!='RUNNING':continue
                             changed=db.execute("UPDATE V1_COMMANDS SET attempted=1,updated_at=? WHERE command_id=? AND attempted=0",(now(),row['command_id'])).rowcount
+                            if changed and row['action']==contracts.REWORK_ACTION:self.reserve_rework_part(db,row)
                         if not changed:continue
+                        submitting_rework=row['action']==contracts.REWORK_ACTION
                         response=client.submit({k:row[k] for k in ('command_id','device_id','cycle_id','action')}|{'params':json.loads(row['params'])},row['expected_boot_id'])
+                        submitting_rework=False
                     else:response=client.command(row['command_id'])
                     require(response['command_id']==row['command_id'] and response['device_id']==row['device_id'] and response['cycle_id']==row['cycle_id'],'장비 명령 조회 결과가 다릅니다.',409,'CONFLICT')
                     state=response['state']
@@ -505,12 +590,11 @@ class Engine:
                     elif state!='COMPLETED':
                         with transaction() as db:db.execute('UPDATE V1_COMMANDS SET state=?,updated_at=? WHERE command_id=? AND state!=\'COMPLETED\'',(state,now(),row['command_id']))
                 except Exception as error:
-                    if not row['attempted'] and isinstance(error,Fault) and error.status==422:
-                        with transaction() as db:
-                            self.assert_owner(db)
-                            db.execute("UPDATE V1_COMMANDS SET state='FAILED',error=?,updated_at=? WHERE command_id=?",
-                                       (dump(error.body),now(),row['command_id']))
-                            self._hold(db,f"{row['action']} 거절 · {error}",row['device_id'],row['command_id'])
+                    explicit_refusal=(submitting_rework and isinstance(error,Fault)
+                                      and (error.status,error.body['code']) in REWORK_SUBMIT_REFUSALS)
+                    if explicit_refusal or (not row['attempted'] and not submitting_rework
+                                            and isinstance(error,Fault) and error.status==422):
+                        self.reject_unaccepted_command(row,error,release_rework=explicit_refusal)
                         continue
                     with transaction() as db:db.execute("UPDATE V1_COMMANDS SET state='UNKNOWN',updated_at=? WHERE command_id=? AND state!='COMPLETED'",(now(),row['command_id']))
                     self.hold('명령 응답 유실 · 조회 우선 · 자동 재전송하지 않습니다.',row['device_id'],row['command_id'])
