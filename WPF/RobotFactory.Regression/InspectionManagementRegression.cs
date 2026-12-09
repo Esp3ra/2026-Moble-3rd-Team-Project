@@ -56,6 +56,8 @@ static partial class Program
             var later = view.InspectionChoices.Single(item => item.Target.InspectionId == wire.Second);
             view.SelectedInspectionChoice = later;
             await Until(() => view.Inspection?.InspectionId == wire.Second.ToString());
+            Check(await view.InspectionImageAsync() is { Image.PixelWidth: 12 },
+                "the new inspection can download while the previous inspection's photo is in flight");
             delayed.SetResult();
             Check(await pending is null && view.InspectionPhotoStatus == "보관 사진 있음", "late JPEG never replaces the current selection");
 
@@ -241,14 +243,15 @@ static partial class Program
                         hasArchive ? archive.ToString() : null, first ? 1 : 2,
                         first ? null : First.ToString(), first ? null : Rework.ToString()));
                 PhotoReads++;
+                var responseStatus = PhotoResponse;
                 if (first && HoldFirstPhoto is { } gate)
                 {
                     HoldFirstPhoto = null;
                     PhotoWaiting = true;
                     await gate.Task.WaitAsync(ct);
                 }
-                if (!hasArchive || PhotoResponse != HttpStatusCode.OK)
-                    return Json(new { message = "대역 응답" }, hasArchive ? PhotoResponse : HttpStatusCode.NotFound);
+                if (!hasArchive || responseStatus != HttpStatusCode.OK)
+                    return Json(new { message = "대역 응답" }, hasArchive ? responseStatus : HttpStatusCode.NotFound);
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new ByteArrayContent(BadJpeg ? [1, 2, 3] : Jpeg(first ? 8 : 12))

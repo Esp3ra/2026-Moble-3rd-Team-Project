@@ -42,6 +42,7 @@ public sealed partial class DashboardViewModel
         _ => "현재 회차 검사 결과 확인 중 · 벨트 정차 유지"
     };
     private long inspectionRevision, inspectionRead, photoRead;
+    private (CancellationToken Session, long InspectionRevision, long PhotoRead)? pendingPhotoRead;
     private bool publishingInspectionChoices, pinnedInspection;
     private string inspectionStatus = "검사 결과 대기";
     private string? photoStatus;
@@ -263,15 +264,18 @@ public sealed partial class DashboardViewModel
 
     public async Task<ArchivedInspectionPhoto?> InspectionImageAsync()
     {
-        if (!CanViewImage || polling is null || GetInspectionArchive() is not { } target) return null;
-        var ct = polling.Token;
+        if (!CanViewImage || polling is not { } session || GetInspectionArchive() is not { } target) return null;
+        var ct = session.Token;
         var revision = inspectionRevision;
+        if (pendingPhotoRead == (ct, revision, photoRead)) return null;
         var read = ++photoRead;
+        var request = (ct, revision, read);
         var details = $"주문 ID · {target.Inspection.OrderId:D}\n{InspectionDetails}\n보관 ID · {target.ArchiveId:D}";
         var decoding = false;
         bool IsCurrent() => revision == inspectionRevision && read == photoRead &&
             !ct.IsCancellationRequested && GetInspectionArchive() == target;
 
+        pendingPhotoRead = request;
         try
         {
             photoStatus = "보관 사진 불러오는 중…";
@@ -301,6 +305,7 @@ public sealed partial class DashboardViewModel
         }
         finally
         {
+            if (pendingPhotoRead == request) pendingPhotoRead = null;
             if (IsCurrent()) Notify(nameof(InspectionPhotoStatus));
         }
         return null;
