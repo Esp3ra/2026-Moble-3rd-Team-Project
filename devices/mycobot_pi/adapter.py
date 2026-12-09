@@ -138,6 +138,11 @@ class ArmAdapter:
         require(assembly['action']=='ASSEMBLE' and assembly['cycle_id']==command['cycle_id']
                 and all(assembly['params'].get(key)==params[key] for key in ('spec','route_id','route_sha256')),
                 '이전 조립 회차·주문·경로와 다릅니다.',409,'STALE_CYCLE')
+        latest = db.execute("SELECT command_id FROM commands WHERE boot=? "
+                            "AND json_extract(body,'$.action') IN (?,?) ORDER BY rowid DESC LIMIT 1",
+                            (self.boot,*ARM_MOTIONS)).fetchone()
+        require(latest and latest['command_id']==row['command_id'],
+                'ARM이 이미 다음 작업 회차로 진행했습니다.',409,'STALE_CYCLE')
 
     def placement(self, command_id, checkpoint_id, body, boot):
         require(not self.taught, '관절 경로 실행은 CAM2 장착 좌표를 사용하지 않습니다.',

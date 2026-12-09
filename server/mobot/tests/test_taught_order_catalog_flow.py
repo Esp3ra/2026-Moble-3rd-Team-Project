@@ -157,6 +157,28 @@ class TaughtOrderCatalogFlowTests(unittest.TestCase):
                 value['route_sha256']=bundle_digest(value)
                 with self.assertRaises(Fault):TaughtProfile(value).validate()
 
+    def test_late_rework_after_the_next_assembly_never_enters_the_arm_queue(self):
+        def assemble():
+            command=dict(command_id=uid(),device_id='ARM',cycle_id=uid(),action='ASSEMBLE',
+                         params=self.engine.arm_execution.params(REWORK_SPEC))
+            self.arm.submit(command,self.arm.boot)
+            self.arm.execute(command)
+            self.assertEqual(self.arm.command(command['command_id'])['state'],'COMPLETED')
+            return command
+
+        first=assemble()
+        latest=assemble()
+        self.assertEqual(self.arm.status()['last_completed_command_id'],latest['command_id'])
+        late=dict(command_id=uid(),device_id='ARM',cycle_id=first['cycle_id'],action=contracts.REWORK_ACTION,
+                  params=self.engine.arm_execution.rework_params(REWORK_SPEC,'LEFT',uid(),first['command_id']))
+        prior_calls=list(self.sdk.calls)
+        with self.assertRaises(Fault) as rejected:self.arm.submit(late,self.arm.boot)
+        self.assertEqual(rejected.exception.body['code'],'STALE_CYCLE')
+        with self.assertRaises(Fault) as missing:self.arm.command(late['command_id'])
+        self.assertEqual(missing.exception.status,404)
+        self.assertEqual(self.arm.status()['state'],'IDLE')
+        self.assertEqual(self.sdk.calls,prior_calls)
+
     def test_only_missing_left_part_is_executed_and_saved_pass_releases_ir2(self):
         inspections = []
 

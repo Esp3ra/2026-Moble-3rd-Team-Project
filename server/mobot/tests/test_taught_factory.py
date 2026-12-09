@@ -458,6 +458,51 @@ class TaughtFactoryTests(unittest.TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM V1_HISTORY WHERE kind='REWORK_OUT_OF_STOCK'").fetchone())
 
+    def run_with_rework_submit_error(self,error):
+        self.allow_left_rework()
+        self.engine.vision.inspection_override=self.missing_left
+        arm=self.engine.clients['ARM']
+        original=arm.submit
+        submissions=[]
+        def submit(command,boot):
+            if command['action']!=contracts.REWORK_ACTION:return original(command,boot)
+            submissions.append(command['command_id'])
+            raise error
+        with patch.object(arm,'submit',side_effect=submit):
+            self.prepare();self.start();self.tick(45)
+        self.assertEqual(len(submissions),1)
+        self.assertNotIn(submissions[0],arm.records)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action='MOVE_TO_PICKUP'").fetchone())
+            command=db.execute('SELECT * FROM V1_COMMANDS WHERE command_id=?',(submissions[0],)).fetchone()
+            self.assertEqual(command['action'],contracts.REWORK_ACTION)
+            return command
+
+    def test_rework_submit_refusal_releases_its_reservation_exactly_once(self):
+        error=Fault(422,'STALE_CALIBRATION','ARM profile differs')
+        command=self.run_with_rework_submit_error(error)
+        self.assertEqual(command['state'],'FAILED')
+        with self.app.app_context():
+            self.engine.reject_unaccepted_command(command,error,release_rework=True)
+        with closing(connect(self.path)) as db:
+            stock=db.execute("SELECT available_units FROM V1_STOCK WHERE stock_key='ARM_2'").fetchone()[0]
+            reservation=db.execute('SELECT stock_key,released_at FROM V1_REWORK_STOCK WHERE command_id=?',
+                                   (command['command_id'],)).fetchone()
+            self.assertEqual(stock,7)
+            self.assertEqual(reservation['stock_key'],'ARM_2')
+            self.assertIsNotNone(reservation['released_at'])
+
+    def test_rework_submit_timeout_keeps_the_reservation_for_reconciliation(self):
+        command=self.run_with_rework_submit_error(TimeoutError('ARM reply was lost'))
+        self.assertEqual(command['state'],'UNKNOWN')
+        with closing(connect(self.path)) as db:
+            stock=db.execute("SELECT available_units FROM V1_STOCK WHERE stock_key='ARM_2'").fetchone()[0]
+            reservation=db.execute('SELECT stock_key,released_at FROM V1_REWORK_STOCK WHERE command_id=?',
+                                   (command['command_id'],)).fetchone()
+            self.assertEqual(stock,6)
+            self.assertEqual(reservation['stock_key'],'ARM_2')
+            self.assertIsNone(reservation['released_at'])
+
     def test_second_missing_result_holds_after_one_rework(self):
         self.allow_left_rework()
         self.engine.vision.inspection_override=self.missing_left
