@@ -16,7 +16,7 @@
    <Grid.RowDefinitions><RowDefinition Height="104" /><RowDefinition Height="*" /></Grid.RowDefinitions>
    <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="12,8">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="480"/></Grid.ColumnDefinitions>
-     <StackPanel VerticalAlignment="Center"><TextBlock Text="ROBOT FACTORY" FontSize="22" FontWeight="Bold"/><TextBlock Text="{Binding SessionDisplay}" Style="{StaticResource MutedText}" FontSize="13"/>
+     <StackPanel VerticalAlignment="Center"><TextBlock Text="ROBOT FACTORY" FontSize="22" FontWeight="Bold"/><TextBlock Text="{Binding SessionDisplay}" Style="{StaticResource MutedText}" FontSize="13" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding SessionDisplay}"/>
       <TextBlock Text="{Binding CurrentView.ConnectionStatus, FallbackValue='로그인 후 서버 상태를 확인합니다.'}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.ConnectionStatus}" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
       <TextBlock Text="{Binding CurrentView.EnvironmentLabel, FallbackValue=''}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.EnvironmentLabel}" FontSize="11" Foreground="#885500"/>
      </StackPanel>
