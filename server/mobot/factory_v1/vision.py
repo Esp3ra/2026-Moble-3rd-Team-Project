@@ -271,10 +271,15 @@ class PcVision:
             self.inspection_task=None
         return task[1].result()
 
+    def invalidate_inspection_preview(self):
+        """Hide the CAM3 preview and revoke publication by the current worker."""
+        with self.lock:
+            self.inspection_preview_owner=self.inspection_preview=None
+
     def discard_inspection(self):
         """Forgets running or finished background work, e.g. when the plant leaves RUNNING."""
         with self.lock:
-            self.inspection_preview_owner=self.inspection_preview=None
+            self.invalidate_inspection_preview()
             self._drop_task(self.inspection_task);self.inspection_task=None
 
     def _drop_task(self,task):

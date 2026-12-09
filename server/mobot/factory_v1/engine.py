@@ -638,6 +638,8 @@ class Engine:
             payload['generation']=payload.get('generation',0)+1
             payload.pop('controller',None);payload.pop('after_frame',None)
             db.execute('UPDATE V1_VISION_JOBS SET payload=? WHERE job_id=?',(dump(payload),job['job_id']))
+        # PAUSE can be accepted and RESUME completed without a vision tick in between.
+        self.vision.invalidate_inspection_preview()
 
     def run_vision_jobs(self):
         with transaction() as db:

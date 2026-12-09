@@ -494,18 +494,25 @@ class GatedInspector:
     def __init__(self):
         self.calls = []
         self.hold = True
+        self.retry_preview_when_released = False
 
     def accepts_frame(self, frame):
         return frame is not None
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None):
         call = SimpleNamespace(frame_id=frame_id, inspection_id=inspection_id, started=Event(), release=Event(),
-                               finished=Event(), image_ref=uuid4().hex)
+                               preview_retried=Event(), finish=Event(), finished=Event(), image_ref=uuid4().hex)
         if not self.hold:
             call.release.set()
         self.calls.append(call)
+        if preview is not None:
+            preview(frame, REGIONS)
         call.started.set()
         call.release.wait()
+        if preview is not None and self.retry_preview_when_released:
+            preview(frame, REGIONS)
+            call.preview_retried.set()
+            call.finish.wait()
         observations = {slot: seen(spec[key]) for slot, key in
                         zip(("head", "left", "right"), ("target_head_id", "target_arm_l_id", "target_arm_r_id"))}
         call.finished.set()
@@ -569,7 +576,8 @@ class PauseResumeInspectionTests(unittest.TestCase):
 
     def frame(self, frame_id):
         self.clock.value += 0.1
-        self.engine.vision.frames["cam1"] = (self.clock.value, np.zeros((1080, 1920, 3), dtype=np.uint8), frame_id, now())
+        sample = (self.clock.value, np.zeros((1080, 1920, 3), dtype=np.uint8), frame_id, now())
+        self.engine.vision.frames["cam1"] = self.engine.vision.frames["cam3"] = sample
 
     def action(self, name):
         response = self.client.post("/api/v1/plant/actions", json={"request_id": uid(), "action": name}, headers=self.auth)
@@ -662,6 +670,44 @@ class PauseResumeInspectionTests(unittest.TestCase):
         self.tick(5)
         self.assert_no_verdict_or_transfer()
         self.assertIn(before.image_ref, self.released)
+        self.finish_after_resume(inspection_id, before)
+
+    def test_pause_and_resume_clear_cam3_boxes_before_the_next_vision_tick(self):
+        vision = self.engine.vision
+        vision.config["camera_indices"] = {"cam1": 0, "cam3": 0}
+        self.inspector.retry_preview_when_released = True
+        inspection_id, before = self.start_inspection_before_pause()
+        self.addCleanup(before.finish.set)
+
+        def jpeg(camera):
+            response = self.client.get(f"/api/v1/cameras/{camera}/frame", headers=self.auth)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content_type, "image/jpeg")
+            return response.data, response.headers["X-Captured-At"]
+
+        raw, captured = jpeg("CAM1")
+        shown, shown_at = jpeg("CAM3")
+        self.assertNotEqual(shown, raw)
+        self.assertEqual(shown_at, captured)
+
+        # Neither PAUSE nor RESUME gets help from the background vision tick.
+        with patch.object(self.engine, "run_vision_jobs"):
+            self.action("PAUSE")
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "CAM3 kept an overlay after PAUSE was accepted")
+            self.tick_until_state("PAUSED")
+            self.action("RESUME")
+            self.tick_until_state("RUNNING")
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "CAM3 kept an overlay before a new frame arrived")
+            before.release.set()
+            self.assertTrue(before.preview_retried.wait(3))
+            # The old worker remains blocked here, so its finally block cannot conceal stale publication.
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "The previous worker republished an invalidated overlay")
+            before.finish.set()
+            self.assertTrue(before.finished.wait(3))
+
+        self.inspector.retry_preview_when_released = False
+        self.tick()  # establish a new capture baseline before the next CAM1 frame
+        self.assert_no_verdict_or_transfer()
         self.finish_after_resume(inspection_id, before)
 
     def test_fast_pause_and_resume_without_a_vision_tick_cannot_reuse_earlier_work(self):
