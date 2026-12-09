@@ -23,13 +23,16 @@ static partial class Program
             {
                 if (args is ["--cameras-inspection"])
                     await RunCameraInspection();
+                else if(args is ["--stock-settlement"])
+                    await RunStockSettlement();
                 else
                 {
-                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunLayout();
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunLayout();
                 }
                 Console.WriteLine(args is ["--cameras-inspection"]
                     ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."
-                    : "WPF regression: dashboard, cameras/inspection, QR ROI, video mapping, history, resilience, permissions and layout passed (mock HTTP/JPEG, no hardware).");
+                    : args is ["--stock-settlement"] ? "WPF regression: stock, pallet return, operations report and PDF checks passed (mock HTTP, no hardware)."
+                    : "WPF regression: dashboard, cameras/inspection, QR ROI, video mapping, history, resilience, permissions, stock/settlement and layout passed (mock HTTP/JPEG, no hardware).");
             }
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
             finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}

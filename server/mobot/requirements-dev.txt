@@ -1,4 +1,5 @@
 -r requirements.txt
 -r ../../devices/line_pi/requirements.txt
 PyYAML>=6,<7
+pypdf>=5,<7
 jsonschema>=4.23,<5

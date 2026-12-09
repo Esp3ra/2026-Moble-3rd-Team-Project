@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stock-operations-v1: Beta feature contract, separate from monetary Settlement",
+  "$ref": "#/$defs/OperationReport",
+  "$defs": {
+    "Uuid": {"type":"string","format":"uuid"},
+    "Utc": {"type":"string","format":"date-time","pattern":"Z$"},
+    "OperationQuery": {
+      "type":"object","additionalProperties":false,
+      "required":["from_utc","to_utc","report_kind"],
+      "properties":{"from_utc":{"$ref":"#/$defs/Utc"},"to_utc":{"$ref":"#/$defs/Utc"},"report_kind":{"const":"OPERATIONS"}}
+    },
+    "ReturnContext": {
+      "type":"object","additionalProperties":false,
+      "required":["pallet_id","stage","updated_at","return_cycle_id","can_return"],
+      "properties":{"pallet_id":{"type":"string"},"stage":{"type":"string"},"updated_at":{"$ref":"#/$defs/Utc"},
+        "return_cycle_id":{"anyOf":[{"$ref":"#/$defs/Uuid"},{"type":"null"}]},"can_return":{"type":"boolean"}}
+    },
+    "ReturnRequest": {
+      "type":"object","additionalProperties":false,
+      "required":["request_id","return_cycle_id","expected_updated_at","confirmed"],
+      "properties":{"request_id":{"$ref":"#/$defs/Uuid"},"return_cycle_id":{"$ref":"#/$defs/Uuid"},
+        "expected_updated_at":{"$ref":"#/$defs/Utc"},"confirmed":{"const":true}}
+    },
+    "ReturnReceipt": {
+      "type":"object","additionalProperties":false,
+      "required":["request_id","pallet_id","stage","return_cycle_id","updated_at"],
+      "properties":{"request_id":{"$ref":"#/$defs/Uuid"},"pallet_id":{"type":"string"},"stage":{"const":"READY"},
+        "return_cycle_id":{"$ref":"#/$defs/Uuid"},"updated_at":{"$ref":"#/$defs/Utc"}}
+    },
+    "Metric": {
+      "type":"object","additionalProperties":false,"required":["key","label","value","unit"],
+      "properties":{"key":{"enum":["orders_received","orders_cancelled","production_started","assembly_completed","inspections",
+        "inspection_pass","inspection_missing","inspection_mismatch","inspection_unknown","reinspection","rework_requested",
+        "unloaded","returned","faults","qr_unreadable","qr_save_failed"]},
+        "label":{"type":"string","minLength":1},"unit":{"type":"string","minLength":1},"value":{"type":"integer","minimum":0}}
+    },
+    "OperationReport": {
+      "type":"object","additionalProperties":false,
+      "required":["report_id","report_kind","policy_version","timezone","environment","from_utc","to_utc","generated_at","metrics","hubs","errors","daily_orders","notes"],
+      "properties": {
+        "report_id":{"$ref":"#/$defs/Uuid"},"report_kind":{"const":"OPERATIONS"},"policy_version":{"const":"operations-events-kst-v1"},
+        "timezone":{"const":"Asia/Seoul"},"from_utc":{"$ref":"#/$defs/Utc"},"to_utc":{"$ref":"#/$defs/Utc"},"generated_at":{"$ref":"#/$defs/Utc"},
+        "environment":{"enum":["SIMULATION","HARDWARE"]},
+        "metrics":{"type":"array","minItems":16,"maxItems":16,"items":{"$ref":"#/$defs/Metric"}},
+        "hubs":{"type":"array","items":{"type":"object","required":["destination","count"],"additionalProperties":false,
+          "properties":{"destination":{"type":["integer","null"]},"count":{"type":"integer","minimum":0}}}},
+        "errors":{"type":"array","items":{"type":"object","required":["kind","count"],"additionalProperties":false,
+          "properties":{"kind":{"type":"string"},"count":{"type":"integer","minimum":0}}}},
+        "daily_orders":{"type":"array","maxItems":367,"items":{"type":"object","required":["date","count"],"additionalProperties":false,
+          "properties":{"date":{"type":"string","format":"date"},"count":{"type":"integer","minimum":0}}}},
+        "notes":{"type":"array","items":{"type":"string"}}
+      }
+    }
+  }
+}

@@ -67,6 +67,26 @@ WPF의 `CAM 03 · YOLO 검사 영상` 칸에 검사용 CAM1 영상을 보이려�
 & "$env:LOCALAPPDATA\MOBOT\.venv\Scripts\python.exe" -B scripts/package_line.py
 ~~~
 
+## 팔레트 회수·공정 실적 확장 (stock-operations-v1)
+
+2026-12-08~09 사용자 확정: 회수는 ADMIN·SUPER_ADMIN, 실적 조회·PDF는 SUPER_ADMIN. 금액 없이 기간 중 접수·생산·검사·하역을 각각 집계합니다. 기존 공정 명령·장치 펌웨어·가격 정책은 변경하지 않습니다.
+
+| API | 계약 |
+| --- | --- |
+| GET `/api/v1/pallets/{pallet_id}/return` | 현재 stage·updated_at·마지막 종료 return_cycle_id·can_return 조회. 종료 회차가 없거나 진행 회차가 있으면 등록 불가 |
+| POST 같은 경로 | request_id UUID, return_cycle_id UUID, expected_updated_at UTC, confirmed=true. 회수 대기·종료 회차·미배정·동시성 대조 후 READY. 기존 요청 캐시와 감사 로그에 저장, 부품 수량 불변 |
+| GET 같은 경로 `?request_id=UUID` | 동일 계정의 등록 결과 조회. 없으면 404. 결과 미확인 시 새 동작을 자동 전송하지 않음 |
+| POST `/api/v1/settlements/query` | from_utc·to_utc와 report_kind=OPERATIONS. 시작 포함·종료 제외, 최대 366일. 보고서 ID·정책·생성 시각·고정 지표·허브/오류/접수일별 집계·주의사항 반환 |
+| GET `/api/v1/settlements/{report_id}/pdf` | 본인이 조회한 저장 스냅샷만 PDF로 반환. SUPER_ADMIN 재검증, application/pdf 및 X-Mobot-Report-Id 응답 |
+
+금액용 기존 Settlement 응답을 공정 실적으로 해석하지 않습니다. report_kind 없는 기존 요청은 503을 유지합니다. 확장 응답은 X-Mobot-Feature-Contract=stock-operations-v1로 구분하며 기계 판독 스키마는 `factory_v1/stock_operations.schema.json`입니다. main의 공통 OpenAPI 원본과 기존 요청의 58건 계약 검증은 유지합니다.
+
+SQLite에 `V1_OPERATION_REPORTS` 테이블만 추가하며 기존 주문·장치 테이블을 파괴·변환하지 않습니다. 기존 취소 경로는 실제 최초 취소 전이에 한 번만 ORDER_CANCELLED 이력을 기록합니다. 취소 시각이 없는 과거 주문은 임의 역산하지 않고 집계 제외 건수를 안내합니다. 조회는 한 트랜잭션에서 SQL 집계하며 전체 이력·사진·고객 개인정보를 메모리에 적재하지 않습니다. 조립 동작 완료와 물리적 조립 합격을 구분하고, 검사 시도와 생산 제품 수를 합산하지 않습니다.
+
+PDF 의존성은 `requirements.txt`의 ReportLab입니다. Windows 메인 PC의 맑은 고딕을 PDF에 포함합니다. 다른 환경은 한글 TrueType 파일의 절대 경로를 MOBOT_PDF_FONT에 지정하세요. 글꼴이 없으면 명확한 503을 반환하며 깨진 한글 PDF를 성공으로 처리하지 않습니다. 이 설정·실제 DB·보고서 파일은 커밋하지 않습니다. 기존 조회 결과가 보존되므로 후속 변경에도 PDF의 기간·수치는 바뀌지 않습니다.
+
+배포는 해당 main PC에서 의존성 설치 → 평소 절차로 DB 백업 → 서버 시작 시 추가 테이블 생성 → WPF 갱신 순서입니다. 이 작업에서 운영 DB 백업·마이그레이션·서버 재시작은 실행하지 않습니다. 실제 팀 공통 계약 승격은 관리자의 검토 대상입니다.
+
 ## 검증
 
 scripts/check_openapi.py는 GitHub 공통 계약을 메모리로 읽어 API 요청과 응답을 비교합니다. tests/의 서버 회귀 검증은 임시 DB와 모의 장치를 사용합니다. 팀 공통 기준은 [하드웨어 공정](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/blob/main/docs/HARDWARE_WORKFLOW.md)과 [프로젝트 트리](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/blob/main/docs/PROJECT_TREE.md)에 있습니다.
