@@ -19,6 +19,7 @@ public sealed record ConveyorStep(string Label,bool Active,bool Completed);
 public sealed partial class DashboardViewModel : INotifyPropertyChanged
 {
     private readonly FactoryApiClient api;
+    public SettlementViewModel Settlement {get;}
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
     private readonly Dictionary<string,string?> frameStamps=[];
     private readonly Stopwatch frameClock=Stopwatch.StartNew();
@@ -245,6 +246,8 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public DashboardViewModel(FactoryApiClient? client=null)
     {
         api=client ?? new();
+        Settlement=new(new SettlementService(api),()=>new Uri(ServerAddress),()=>AdminToken,
+            ()=>CanOpenManagement && connected,()=>SessionExpired?.Invoke());
         timer.Tick+=async(_,_)=>await RefreshAsync();
     }
     public async Task StartAsync()
@@ -260,6 +263,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     }
     public void Stop()
     {
+        ClearReturnSession();Settlement.Clear();
         pollingGeneration++;timer.Stop();polling?.Cancel();polling?.Dispose();polling=null;connected=plantFresh=false;completedConveyorCycle=null;
         pendingQr=retryAfterNotFound=null;qrActionStatus=null;
         frameStamps.Clear();qrFrameCount=0;qrDisplayFps=0;frameClock.Restart();Notify(nameof(QrCameraTitle));NotifyAll();
@@ -313,6 +317,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                 catch(Exception error)when(error is HttpRequestException or JsonException or IOException or OperationCanceledException)
                 {
                     failures.Add(label+": "+error.Message);
+                    if(label=="재고")stockFresh=false;
                     if(label=="공정"){plantFresh=false;completedConveyorCycle=null;}
                     if(error is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})
                     {unauthorized=true;connected=plantFresh=false;SessionExpired?.Invoke();}
@@ -353,7 +358,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                 Replace(Pallets,value.Pallets);
                 UpdatePalletRows();
             });
-            var stockTask=Receive("재고",async()=>{var value=await api.RequestAsync<StockPageV1>(server,AdminToken,"stock?limit=100",null,cancellation);CheckSession();Replace(Stock,value.Items);});
+            var stockTask=Receive("재고",async()=>{var value=await api.RequestAsync<StockPageV1>(server,AdminToken,"stock?limit=100",null,cancellation);CheckSession();Replace(Stock,value.Items);stockFresh=true;stockReceivedAt=DateTimeOffset.Now;});
             var results=await Task.WhenAll(ordersTask,plantTask,palletTask,stockTask);
             cancellation.ThrowIfCancellationRequested();
             if(unauthorized)return;
@@ -630,6 +635,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(CanDeleteImage));
         Notify(nameof(InspectionContext));
         NotifyAccounts();
+        NotifyReturn();Settlement.RefreshAccess();
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Notify([CallerMemberName]string? name=null)=>PropertyChanged?.Invoke(this,new(name));

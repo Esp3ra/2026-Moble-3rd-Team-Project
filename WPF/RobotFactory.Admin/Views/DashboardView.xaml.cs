@@ -89,6 +89,17 @@ public partial class DashboardView:UserControl
    await model.RestockAsync(entry);
  }
 
+ private async void RegisterPalletReturn_Click(object sender,RoutedEventArgs e)
+ {
+  if(Model is not {} model || model.GetPalletReturnEntry() is not {} entry)return;
+  if(MessageBox.Show(Window.GetWindow(this),$"{entry.PalletId}\n종료 회차 {entry.ReturnCycleId}\n\n실제 회수·재적재한 팔레트를 사용 가능으로 등록할까요?","팔레트 회수 확인",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
+   await model.RegisterPalletReturnAsync(entry);
+ }
+ private async void CheckPalletReturn_Click(object sender,RoutedEventArgs e)
+ {
+  if(Model is {} model)await model.CheckPalletReturnAsync();
+ }
+
  private async void CreateAccount_Click(object sender, RoutedEventArgs e)
  {
   if (Model is not { } model) return;

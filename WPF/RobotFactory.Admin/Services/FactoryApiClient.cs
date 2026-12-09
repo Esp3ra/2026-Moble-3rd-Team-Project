@@ -59,6 +59,23 @@ public sealed class FactoryApiClient
     public FactoryApiClient(HttpClient? client=null){Client=client ?? SharedClient;}
     public static readonly JsonSerializerOptions Json=new(){PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower};
     public string Environment {get;private set;}="HARDWARE";
+    public async Task<byte[]> ReportPdfAsync(Uri server,string token,Guid reportId,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,new Uri(server,$"/api/v1/settlements/{reportId:D}/pdf"));
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+        using var response=await Client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+        if(!response.IsSuccessStatusCode)throw await ApiConnection.CreateErrorAsync(response,"PDF 조회 실패",ct);
+        if(response.Content.Headers.ContentType?.MediaType!="application/pdf" ||
+           !response.Headers.TryGetValues("X-Mobot-Report-Id",out var ids) || !ids.SequenceEqual(new[]{reportId.ToString("D")}))
+            throw new IOException("PDF 응답의 유형·조회 ID가 일치하지 않습니다.");
+        if(response.Content.Headers.ContentLength>15_000_000)throw new IOException("PDF 크기 제한을 넘었습니다.");
+        using var buffer=new MemoryStream();await using var stream=await response.Content.ReadAsStreamAsync(ct);
+        var chunk=new byte[81920];int read;
+        while((read=await stream.ReadAsync(chunk,ct))>0){if(buffer.Length+read>15_000_000)throw new IOException("PDF 크기 제한을 넘었습니다.");buffer.Write(chunk,0,read);}
+        var data=buffer.ToArray();
+        if(data.Length<5 || data.Length>15_000_000 || !data.AsSpan(0,5).SequenceEqual("%PDF-"u8))throw new IOException("정상 PDF가 아닙니다.");
+        return data;
+    }
     public async Task<byte[]> InspectionImageAsync(Uri server, string token, Guid inspectionId, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server, $"/api/v1/inspections/{inspectionId:D}/image"));

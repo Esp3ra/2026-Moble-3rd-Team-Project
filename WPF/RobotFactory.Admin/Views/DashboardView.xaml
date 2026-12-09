@@ -163,7 +163,7 @@
        <TextBlock Grid.Column="1" Text="상태" />
        <TextBlock Grid.Column="2" Text="갱신 시각" TextAlignment="Right" />
       </Grid>
-      <ListBox x:Name="PalletList" Grid.Row="2" ItemsSource="{Binding PalletRows}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox x:Name="PalletList" Grid.Row="2" ItemsSource="{Binding PalletRows}" SelectedItem="{Binding SelectedReturnPallet,Mode=TwoWay}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
        <ListBox.ItemTemplate>
         <DataTemplate>
          <Grid MinHeight="27" Margin="2,0">
@@ -184,13 +184,15 @@
         </DataTemplate>
        </ListBox.ItemTemplate>
       </ListBox>
-      <StackPanel Grid.Row="3" Margin="0,8,0,0">
+      <StackPanel x:Name="PalletRecoveryPanel" Grid.Row="3" Margin="0,8,0,0">
        <TextBlock Text="하역 후 작업자가 실제로 회수·재적재합니다." FontSize="12" />
        <Border Background="#F3F6FA" Padding="8" Margin="0,8,0,0">
         <StackPanel>
-         <TextBlock Text="팔레트 회수 등록 · 미구현" FontWeight="SemiBold" />
-         <CheckBox x:Name="PalletRecoveryConfirm" Content="실제 회수·재적재 완료 확인" IsEnabled="False" Margin="0,6" />
-         <Button x:Name="RegisterPalletReturn" Content="회수 완료 등록 · 준비 중" IsEnabled="False" ToolTip="회수 확인 API와 상태 전환·중복 요청 정책 구현 후 활성화" />
+         <TextBlock Text="팔레트 회수 등록" FontWeight="SemiBold" />
+         <TextBlock Text="{Binding PalletReturnStatus}" FontSize="11" TextWrapping="Wrap" />
+         <CheckBox x:Name="PalletRecoveryConfirm" Content="실제 회수·재적재 완료 확인" IsChecked="{Binding PalletReturnConfirmed,Mode=TwoWay}" IsEnabled="{Binding CanConfirmPalletReturn}" Margin="0,6" />
+         <Button x:Name="RegisterPalletReturn" Content="회수 완료 등록" Click="RegisterPalletReturn_Click" IsEnabled="{Binding CanRegisterPalletReturn}" />
+         <Button Content="등록 결과 확인" Click="CheckPalletReturn_Click" IsEnabled="{Binding CanCheckPalletReturn}" />
         </StackPanel>
        </Border>
       </StackPanel>
@@ -280,18 +282,19 @@
         <Button Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" />
        </StackPanel>
       </GroupBox>
-      <GroupBox Header="부품별 가용 재고" Margin="0,12,0,0">
+      <GroupBox x:Name="StockSummaryWidget" Header="부품별 가용 재고" Margin="0,12,0,0">
        <StackPanel Margin="10">
+        <TextBlock Text="{Binding StockStatus}" FontSize="11" TextWrapping="Wrap" />
         <ItemsControl ItemsSource="{Binding Stock}">
          <ItemsControl.ItemTemplate>
           <DataTemplate>
            <Grid Margin="0,6">
             <Grid.ColumnDefinitions>
              <ColumnDefinition />
-             <ColumnDefinition Width="80" />
+             <ColumnDefinition Width="110" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="{Binding StockKey}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextAlignment="Right" />
+            <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" TextAlignment="Right" />
            </Grid>
           </DataTemplate>
          </ItemsControl.ItemTemplate>
@@ -339,6 +342,7 @@
      <ScrollViewer x:Name="StockScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="12">
       <TextBlock Text="좌우 공용 부품 재고" Style="{StaticResource Heading}" />
+      <TextBlock Text="{Binding StockStatus}" FontSize="11" TextWrapping="Wrap" />
       <ItemsControl ItemsSource="{Binding Stock}">
        <ItemsControl.ItemTemplate>
         <DataTemplate>
@@ -348,7 +352,7 @@
            <ColumnDefinition />
           </Grid.ColumnDefinitions>
           <TextBlock Text="{Binding StockKey}" />
-          <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" />
+          <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" />
          </Grid>
         </DataTemplate>
        </ItemsControl.ItemTemplate>
@@ -427,7 +431,7 @@
      </ScrollViewer>
     </TabItem>
     <TabItem Header="결산">
-     <views:SettlementView />
+     <views:SettlementView DataContext="{Binding Settlement}" />
     </TabItem>
    </TabControl>
   </Border>

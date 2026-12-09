@@ -33,8 +33,8 @@ static partial class Program
             Check(cards.All(card => card.ActualWidth >= 200 && card.ActualHeight >= 500), "main panels retain usable space without the old bottom warning/history row");
             for (var index = 0; index < cards.Length - 1; index++)
                 Check(left[index] + cards[index].ActualWidth <= left[index + 1] + 1, "main panels do not overlap");
-            var placeholder = Descendants<Button>(view).Single(button => Equals(button.Content, "회수 완료 등록 · 준비 중"));
-            Check(!placeholder.IsEnabled, "unimplemented pallet return has no actionable control");
+            var placeholder = (Button)view.FindName("RegisterPalletReturn");
+            Check(!placeholder.IsEnabled, "pallet return requires an eligible selected pallet and physical confirmation");
             var host = (Border)view.FindName("ManagementHost");
             var tabs = (TabControl)view.FindName("ManagementTabs");
             Check(!model.CanOpenManagement, "ordinary account cannot access management");
@@ -50,7 +50,10 @@ static partial class Program
             Check(tabs.Items.Count == 5 && host.Child is null, "five management tabs move into their own window");
             tabs.SelectedIndex = 4;
             popup.UpdateLayout();
-            Check(Descendants<Button>((DependencyObject)((TabItem)tabs.Items[4]).Content).All(button => !button.IsEnabled), "settlement query/export controls are inert");
+            var settlementButtons=Descendants<Button>((DependencyObject)((TabItem)tabs.Items[4]).Content).ToArray();
+            Check(settlementButtons.Single(button=>Equals(button.Content,"실적 조회")).IsEnabled &&
+                !settlementButtons.Single(button=>Equals(button.Content,"조회 결과를 PDF로 저장")).IsEnabled,
+                "authenticated super-admin may query; export requires a successful result");
             Check(wire.Posts == posts, "opening UI and unimplemented settlement creates no writes");
             if (Environment.GetEnvironmentVariable("MOBOT_UI_CAPTURE_DIR") is { Length: > 0 } popupOutput)
             {

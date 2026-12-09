@@ -66,6 +66,10 @@ def create_api():
         response.headers['Cache-Control']='no-store'
         response.headers['X-Mobot-Contract']='0.3.0'
         response.headers['X-Mobot-Environment']=current_app.config['V1_MODE']
+        feature_body=request.get_json(silent=True) if request.is_json else None
+        if request.endpoint in ('v1.pallet_return_context','v1.pallet_return','v1.settlement_pdf') or (
+            request.endpoint=='v1.settlement' and isinstance(feature_body,dict) and feature_body.get('report_kind')=='OPERATIONS'):
+            response.headers['X-Mobot-Feature-Contract']='stock-operations-v1'
         return response
 
     @api.errorhandler(Fault)
@@ -116,6 +120,8 @@ def create_api():
             if prior:return prior
             require(row['factory_status'] in ('PENDING','CANCELLED'),'제작 수락 전에만 고객 취소가 가능합니다.',409,'BAD_TRANSITION')
             restore_stock(db,row)
+            if row['factory_status']!='CANCELLED':
+                history(db,dict(order_id=row['order_id'],cycle_id=None,stage='READY'),'ORDER_CANCELLED','주문 취소 기록')
             db.execute("UPDATE V1_ORDERS SET factory_status='CANCELLED',outcome='CANCELLED',updated_at=? WHERE order_id=?",(now(),row['order_id']))
             result=public_order(find_order(db,row['order_id']))
             return remember(db,'public:cancel',data['request_id'],data,result)
@@ -183,6 +189,8 @@ def create_api():
             row=find_order(db,order_id)
             require(row['factory_status'] in ('PENDING','QUEUED','CANCELLED') and row['cycle_id'] is None,'배출 지시 전 대기 주문만 취소할 수 있습니다.',409,'BAD_TRANSITION','QUERY_FIRST')
             restore_stock(db,row)
+            if row['factory_status']!='CANCELLED':
+                history(db,dict(order_id=order_id,cycle_id=None,stage='READY'),'ORDER_CANCELLED','주문 취소 기록')
             db.execute("UPDATE V1_ORDERS SET factory_status='CANCELLED',outcome='CANCELLED',updated_at=? WHERE order_id=?",(now(),order_id))
             return remember(db,scope,data['request_id'],payload,admin_order(find_order(db,order_id)))
 
@@ -428,9 +436,8 @@ def create_api():
     @api.post('/settlements/query')
     @admin(True)
     def settlement():
-        data=body(('from_utc','to_utc'));utc(data['from_utc']);utc(data['to_utc'])
-        require(data['from_utc']<data['to_utc'],'조회 기간 오류',422,'CONFLICT')
-        raise Fault(503,'DEVICE_UNAVAILABLE','결산 산식·가격·기간 정책 승인 후 활성화합니다.','OPERATOR')
+        from .settlements import query
+        return query(request.get_json(silent=True))
 
     @api.post('/archive/<record_id>/delete')
     @admin(True)
@@ -448,4 +455,7 @@ def create_api():
             db.execute('INSERT INTO V1_AUDIT VALUES(?,?,?,?,?)',(uid(),g.account['account_id'],'ARCHIVE_DELETE',dump(payload),now()))
             return remember(db,scope,data['request_id'],payload,dict(request_id=data['request_id'],record_id=record_id,deleted_at=now()))
 
+    from .pallet_returns import register as register_returns
+    from .settlements import register as register_settlements
+    register_returns(api);register_settlements(api)
     return api
