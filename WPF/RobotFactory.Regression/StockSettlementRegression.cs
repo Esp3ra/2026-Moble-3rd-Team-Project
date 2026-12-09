@@ -10,6 +10,10 @@ using System.Windows.Media.Imaging;
 using RobotFactory.Admin.Services;
 using RobotFactory.Admin.ViewModels;
 using RobotFactory.Admin.Views;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Writer;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
 
 static partial class Program
 {
@@ -60,6 +64,23 @@ static partial class Program
                 Check(!await report.SaveAsync(path,true) && File.ReadAllText(path)=="preserve-me","bad PDF preserves existing file");
                 wire.BadPdf=false;
                 Check(await report.SaveAsync(path,true),"confirmed overwrite works");
+                var intact=File.ReadAllBytes(path);
+                foreach(var cut in new[]{128,wire.PdfBytes.Length/2,wire.PdfBytes.Length-8})
+                {
+                    wire.PdfOverride=wire.PdfBytes[..cut];
+                    Check(!await report.SaveAsync(path,true) && File.ReadAllBytes(path).SequenceEqual(intact),
+                        $"truncated real PDF ({cut} bytes) cannot replace the original");
+                    var absent=Path.Combine(folder,"truncated-new.pdf");
+                    Check(!await report.SaveAsync(absent) && !File.Exists(absent),"truncated PDF creates no final file");
+                }
+                wire.PdfOverride=wire.PdfBytes[..128].Concat(Encoding.ASCII.GetBytes("\n%%EOF\n")).ToArray();
+                Check(!await report.SaveAsync(path,true) && File.ReadAllBytes(path).SequenceEqual(intact),
+                    "a fake EOF does not make a truncated document valid");
+                wire.PdfOverride=null;
+                Check(await report.SaveAsync(path,true) && File.ReadAllBytes(path).SequenceEqual(wire.PdfBytes),"complete PDF is preserved byte for byte");
+                using var parsed=PdfDocument.Open(File.ReadAllBytes(path),new ParsingOptions{UseLenientParsing=false});
+                Check(parsed.NumberOfPages==2 && parsed.GetPage(2).Text.Contains("page 2"),"saved fixture is a readable two-page PDF");
+                Check(Directory.GetFiles(folder,"*.tmp").Length==0,"failed downloads leave no temporary output");
             }finally{Directory.Delete(folder,true);}
             _=CreateManagementView(model); // Load the real application theme, also in focused runs.
             var ui=new SettlementView {DataContext=report};
@@ -83,6 +104,28 @@ static partial class Program
             uncertainWire.FailReturnGet=false;await uncertain.CheckPalletReturnAsync();
             Check(uncertainWire.ReturnPosts==1 && !uncertain.CanCheckPalletReturn,"manual check resolves receipt with GET only");
         }finally{uncertain.ClearSession();}
+        using var retryWire=new StockSettlementWire{FailReturnContext=true};using var retryHttp=new HttpClient(retryWire);
+        var retry=new DashboardViewModel(new FactoryApiClient(retryHttp)){AdminToken="test-only",CameraTabVisible=false};
+        await retry.StartAsync();
+        try
+        {
+            retry.SelectedReturnPallet=retry.PalletRows.Single();
+            await Until(()=>retry.PalletReturnStatus.Contains("조회 실패"));
+            Check(retryWire.ReturnContextGets==1 && !retry.CanConfirmPalletReturn && retry.CanRefreshPalletReturnContext,
+                "failed initial context read offers a GET retry on the same pallet");
+            retryWire.FailReturnContext=false;await retry.RefreshAsync();await retry.RefreshAsync();
+            var retryView=CreateManagementView(retry);retryView.UpdateLayout();
+            Check(((Button)retryView.FindName("RefreshPalletReturnContext")).IsEnabled,"real XAML enables context retry");
+            await retry.RefreshPalletReturnContextAsync();
+            Check(retryWire.ReturnContextGets==2 && retry.CanConfirmPalletReturn && !retry.CanRegisterPalletReturn && retryWire.ReturnPosts==0,
+                "context retry recovers selection with GET only and still requires physical confirmation");
+            retry.PalletReturnConfirmed=true;await retry.RefreshPalletReturnContextAsync();
+            Check(!retry.PalletReturnConfirmed && !retry.CanRegisterPalletReturn && retryWire.ReturnPosts==0,
+                "explicit context refresh resets physical confirmation and never registers automatically");
+            retry.PalletReturnConfirmed=true;await retry.RegisterPalletReturnAsync(retry.GetPalletReturnEntry()!);
+            Check(retryWire.ReturnPosts==1 && retryWire.Ready,"recovered pallet can be registered after separate physical confirmation");
+        }
+        finally{retry.ClearSession();}
     }
     static void SaveStockCapture(FrameworkElement surface,string fileName,int width,int height)
     {
@@ -125,8 +168,17 @@ sealed class StockSettlementWire:HttpMessageHandler
     private readonly Guid cycle=Guid.NewGuid();
     private readonly DateTimeOffset stamp=new(2026,12,9,0,0,0,TimeSpan.Zero);
     private object? receipt;
-    public bool Ready,DropReturnReply,BadPdf,QueryWaiting,FailQuery,FailReturnGet;
-    public int ReturnPosts,ReturnQueries;
+    public bool Ready,DropReturnReply,BadPdf,QueryWaiting,FailQuery,FailReturnGet,FailReturnContext;
+    public int ReturnPosts,ReturnQueries,ReturnContextGets;
+    public byte[] PdfBytes {get;}=CreatePdf();
+    public byte[]? PdfOverride;
+    private static byte[] CreatePdf()
+    {
+        var builder=new PdfDocumentBuilder();var font=builder.AddStandard14Font(Standard14Font.Helvetica);
+        for(var page=1;page<=2;page++)builder.AddPage(UglyToad.PdfPig.Content.PageSize.A4)
+            .AddText($"Isolated operations report - page {page}",12,new PdfPoint(30,700),font);
+        return builder.Build();
+    }
     public string? LastFrom,LastTo;
     public TaskCompletionSource? HoldQuery;
     public StockSettlementWire()=>fallback=new(Base,false);
@@ -146,6 +198,8 @@ sealed class StockSettlementWire:HttpMessageHandler
                 if(DropReturnReply)throw new HttpRequestException("test response lost after commit");return Json(receipt);
             }
             if(request.RequestUri.Query.Contains("request_id")){ReturnQueries++;if(FailReturnGet)throw new HttpRequestException("test result query failed");return Json(receipt!);}
+            ReturnContextGets++;
+            if(FailReturnContext)return new(HttpStatusCode.ServiceUnavailable){Content=new StringContent("{}",Encoding.UTF8,"application/json")};
             return Json(new {pallet_id="PALLET-01",stage=Ready?"READY":"AWAIT_MANUAL_RETURN",updated_at=stamp,return_cycle_id=cycle,can_return=!Ready});
         }
         if(path=="settlements/query"){
@@ -164,7 +218,7 @@ sealed class StockSettlementWire:HttpMessageHandler
                 daily_orders=Array.Empty<object>(),notes=new[]{"격리 시험 데이터 · 운영 실적 아님 / 실제 장비 미사용","접수·생산·검사·하역의 각 기록 시각으로 집계. 시작 포함·종료 제외.","검사는 시도별 집계이며 재검사를 별도 제품으로 더하지 않습니다. 금액은 집계하지 않습니다."}});
         }
         if(path.StartsWith("settlements/") && path.EndsWith("/pdf")){
-            var result=new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(Encoding.ASCII.GetBytes(BadPdf?"not-pdf":"%PDF-1.4\nunit-test-only"))};
+            var result=new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(BadPdf?Encoding.ASCII.GetBytes("not-pdf"):PdfOverride??PdfBytes)};
             result.Content.Headers.ContentType=new("application/pdf");result.Headers.Add("X-Mobot-Report-Id",path.Split('/')[1]);return result;
         }
         return await fallback.SendAsync(request,ct);

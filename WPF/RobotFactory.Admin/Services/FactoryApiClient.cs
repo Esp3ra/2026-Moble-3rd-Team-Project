@@ -74,6 +74,7 @@ public sealed class FactoryApiClient
         while((read=await stream.ReadAsync(chunk,ct))>0){if(buffer.Length+read>15_000_000)throw new IOException("PDF 크기 제한을 넘었습니다.");buffer.Write(chunk,0,read);}
         var data=buffer.ToArray();
         if(data.Length<5 || data.Length>15_000_000 || !data.AsSpan(0,5).SequenceEqual("%PDF-"u8))throw new IOException("정상 PDF가 아닙니다.");
+        await Task.Run(()=>ReportPdfValidator.Validate(data,ct),ct);
         return data;
     }
     public async Task<byte[]> InspectionImageAsync(Uri server, string token, Guid inspectionId, CancellationToken ct)

@@ -193,6 +193,7 @@
         <StackPanel>
          <TextBlock Text="팔레트 회수 등록" FontWeight="SemiBold" />
          <TextBlock Text="{Binding PalletReturnStatus}" FontSize="11" TextWrapping="Wrap" />
+         <Button x:Name="RefreshPalletReturnContext" Content="회수 상태 다시 조회" Click="RefreshPalletReturnContext_Click" IsEnabled="{Binding CanRefreshPalletReturnContext}" />
          <CheckBox x:Name="PalletRecoveryConfirm" Content="실제 회수·재적재 완료 확인" IsChecked="{Binding PalletReturnConfirmed,Mode=TwoWay}" IsEnabled="{Binding CanConfirmPalletReturn}" Margin="0,6" />
          <Button x:Name="RegisterPalletReturn" Content="회수 완료 등록" Click="RegisterPalletReturn_Click" IsEnabled="{Binding CanRegisterPalletReturn}" />
          <Button Content="등록 결과 확인" Click="CheckPalletReturn_Click" IsEnabled="{Binding CanCheckPalletReturn}" />

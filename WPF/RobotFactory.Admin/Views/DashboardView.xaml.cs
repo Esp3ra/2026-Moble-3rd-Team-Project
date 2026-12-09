@@ -160,6 +160,10 @@ public partial class DashboardView:UserControl
  {
   if(Model is {} model)await model.CheckPalletReturnAsync();
  }
+ private async void RefreshPalletReturnContext_Click(object sender,RoutedEventArgs e)
+ {
+  if(Model is {} model)await model.RefreshPalletReturnContextAsync();
+ }
 
  private async void CreateAccount_Click(object sender, RoutedEventArgs e)
  {
