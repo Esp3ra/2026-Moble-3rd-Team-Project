@@ -241,7 +241,7 @@ class AutomaticInspector:
         dx, dy = search.x1 + x - anchor.x1, search.y1 + y - anchor.y1
         return {slot: box.move(dx, dy) for slot, box in self.regions.items()}
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, preview=None):
         if self.accepts_frame(frame):
             frame = self._orient(frame)
             aligned = self._registered_regions(frame)
@@ -250,6 +250,9 @@ class AutomaticInspector:
         observations = {slot: observation("UNKNOWN") for slot in SLOT_NAMES}
         if aligned is not None:
             height, width = frame.shape[:2]
+            if preview is not None:
+                preview(frame, [(box.x1 / width, box.y1 / height, box.x2 / width, box.y2 / height)
+                                for box in aligned.values()], self.rotation)
             matches = {slot: [] for slot in SLOT_NAMES}
             ambiguous = set()
             for hit in self.detector.detect(frame):

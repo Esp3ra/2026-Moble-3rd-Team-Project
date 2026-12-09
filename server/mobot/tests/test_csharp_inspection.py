@@ -203,6 +203,19 @@ class InspectorTests(unittest.TestCase):
         with self.assertRaises(InspectorError):
             self.inspect(inspector)
 
+    def test_preview_uses_the_same_regions_and_frame_as_the_csharp_job(self):
+        runner = FakeRunner()
+        inspector = self.make(runner)
+        preview = Mock()
+        result = inspector.inspect_product(
+            cycle_id=str(uuid4()), inspection_id=str(uuid4()), frame=self.frame,
+            frame_id="cam1-frame", captured_at=now(), qr_read="PALLET-01", spec=SPEC, preview=preview,
+        )
+        self.assertIs(preview.call_args.args[0], self.frame)
+        self.assertEqual(preview.call_args.args[1], runner.calls[0]["regions"])
+        self.assertEqual(result["left"]["observed_id"], "L3")
+        contracts.vision(result)
+
     def test_concurrent_runs_are_refused(self):
         runner = FakeRunner()
         inspector = self.make(runner)
@@ -247,7 +260,7 @@ class InspectorTests(unittest.TestCase):
             self.assertEqual(vision.auto_inspector, "python")
             self.assertIsNone(vision.inspection_worker)
             load.assert_called_once()
-            self.assertEqual(vision.run_inspection("job", lambda: "inline"), "inline")
+            self.assertEqual(vision.run_inspection("job", lambda preview: "inline"), "inline")
 
 
 class BackgroundTaskTests(unittest.TestCase):
@@ -261,19 +274,42 @@ class BackgroundTaskTests(unittest.TestCase):
 
     def test_result_belongs_to_one_job_and_is_collected_once(self):
         vision = self.make()
-        self.assertIs(vision.run_inspection("job-1", lambda: {"value": 1}), INSPECTION_PENDING)
+        self.assertIs(vision.run_inspection("job-1", lambda preview: {"value": 1}), INSPECTION_PENDING)
         deadline = time.monotonic() + 5
-        while (result := vision.run_inspection("job-1", lambda: {"value": 2})) is INSPECTION_PENDING:
+        while (result := vision.run_inspection("job-1", lambda preview: {"value": 2})) is INSPECTION_PENDING:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.assertEqual(result, {"value": 1})
         # A different job never receives the earlier job's observation.
-        self.assertIs(vision.run_inspection("job-2", lambda: {"value": 3}), INSPECTION_PENDING)
+        self.assertIs(vision.run_inspection("job-2", lambda preview: {"value": 3}), INSPECTION_PENDING)
+
+    def test_discard_removes_boxes_and_an_old_worker_cannot_restore_them(self):
+        vision = self.make()
+        before, release = Event(), Event()
+        ready = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        def work(preview):
+            preview(ready, REGIONS, None, "preview")
+            before.set()
+            release.wait(3)
+            preview(ready, REGIONS, None, "stale")
+
+        self.assertIs(vision.run_inspection("old-job", work), INSPECTION_PENDING)
+        future = vision.inspection_task[1]
+        try:
+            self.assertTrue(before.wait(3))
+            self.assertEqual(vision.jpeg("cam3")[1], "preview")
+            vision.discard_inspection()
+            self.assertNotEqual(vision.jpeg("cam3")[1], "preview")
+        finally:
+            release.set()
+        future.result(timeout=3)
+        self.assertNotEqual(vision.jpeg("cam3")[1], "stale")
 
     def test_discarded_result_releases_its_archived_frame(self):
         vision = self.make()
         vision.images["img"] = b"jpeg"
-        vision.run_inspection("job-1", lambda: {"image_ref": "img"})
+        vision.run_inspection("job-1", lambda preview: {"image_ref": "img"})
         time.sleep(0.2)
         vision.discard_inspection()
         time.sleep(0.1)

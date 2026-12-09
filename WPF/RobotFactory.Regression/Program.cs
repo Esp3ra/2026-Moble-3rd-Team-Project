@@ -61,6 +61,16 @@ static partial class Program
             Check(new[]{1,3,4}.All(index=>wire.SeenFrames.Contains($"cameras/CAM{index}/frame")) &&
                 !wire.SeenFrames.Contains("cameras/CAM2/frame") && !wire.SeenFrames.Contains("qr-roi/frame"),
                 "camera snapshots use CAM1/CAM3/CAM4 only (CAM2 removed); ROI has a dedicated reader");
+
+            var raw = view.Cam3;
+            var qr = view.Cam1;
+            // The mock camera always replies with the same X-Captured-At value.
+            wire.InspectionBoxes = true;
+            await Until(() => view.Cam3 is not null && !ReferenceEquals(view.Cam3, raw));
+            var annotated = view.Cam3;
+            Check(ReferenceEquals(view.Cam1, qr), "inspection boxes do not refresh CAM1");
+            wire.InspectionBoxes = false;
+            await Until(() => view.Cam3 is not null && !ReferenceEquals(view.Cam3, annotated));
         }
         finally{view.Stop();}
     }
@@ -329,7 +339,7 @@ sealed class MockServer:HttpMessageHandler
     public string QrState="READ";
     public double[] Roi=[0,0,1,1];
     public bool Unauthorized;
-    public bool VideoReady;
+    public bool VideoReady,InspectionBoxes;
     public bool AgvAccepted;
     public bool StandardCameraOnly,MissingRoiStatus;
     public bool DropQrPostReply,DropPlantPostReply;
@@ -400,6 +410,7 @@ sealed class MockServer:HttpMessageHandler
                 for(var y=0;y<height;y++)
                     for(var x=0;x<width;x++)
                         Array.Fill(pixels,(byte)(x*20+y*10),(y*width+x)*3,3);
+                if(path=="cameras/CAM3/frame" && InspectionBoxes)Array.Fill(pixels,(byte)240,0,width*3);
                 var image=BitmapSource.Create(width,height,96,96,PixelFormats.Bgr24,null,pixels,width*3);
                 var encoder=new JpegBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var stream=new System.IO.MemoryStream();encoder.Save(stream);
                 var response=new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(stream.ToArray())};response.Content.Headers.ContentType=new("image/jpeg");response.Headers.Add("X-Captured-At","2026-11-23T00:00:00Z");return response;

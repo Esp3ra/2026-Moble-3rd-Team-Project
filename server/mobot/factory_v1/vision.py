@@ -25,6 +25,7 @@ class PcVision:
         # PYTHON keeps the onnxruntime AutomaticInspector; CSHARP runs RobotCamera.exe on the same CAM1 frame.
         self.inspection_engine=self.config.get('inspection_engine','PYTHON')
         self.inspection_worker=None;self.inspection_task=None
+        self.inspection_preview_owner=None;self.inspection_preview=None
         if not self.simulation and self.inspection_camera=='cam1' and self.config.get('vision_profile_approved') is True:
             try:
                 folder=self.qr.path.parent/'assembly-vision'
@@ -89,6 +90,9 @@ class PcVision:
     def jpeg(self,camera):
         # One JPEG encoding per captured frame, including concurrent WPF viewers.
         with self.jpeg_locks[camera]:
+            if camera=='cam3':
+                with self.lock:
+                    if self.inspection_preview is not None:return self.inspection_preview
             frame,frame_id,captured=self.frame_data(camera)
             if frame is None:return None,None
             cached=self.jpeg_cache.get(camera)
@@ -182,7 +186,7 @@ class PcVision:
             require(0<=age<=profile['pose_max_age_ms'],'좌표 유효 시간이 지났습니다.',422,'STALE_CALIBRATION')
             for key,limits in profile['bounds'].items():require(limits[0]<=pose[key]<=limits[1],'승인 작업 공간 밖의 좌표입니다.',422,'STALE_CALIBRATION')
 
-    def inspect_product(self,cycle,inspection,specification,pallet,sample=None):
+    def inspect_product(self,cycle,inspection,specification,pallet,sample=None,*,publish_preview=None):
         camera=self.inspection_camera or ('cam3' if self.simulation else None)
         if camera is None:return None
         frame,frame_id,captured=sample if sample is not None else self.frame_data(camera)
@@ -198,6 +202,11 @@ class PcVision:
             if camera=='cam1':
                 qr=self.qr.read_now((frame,frame_id,captured))
                 extra=dict(spec=specification) if self.inspection_engine=='CSHARP' else {}
+                indices=self.config.get('camera_indices',{})
+                if publish_preview is not None and 'cam1' in indices and indices['cam1']==indices.get('cam3'):
+                    def preview(image,regions,rotation=None):
+                        publish_preview(image,regions,rotation,captured)
+                    extra['preview']=preview
                 data=self.auto_inspector.inspect_product(cycle_id=cycle,inspection_id=inspection,frame=frame,
                     frame_id=frame_id,captured_at=captured,qr_read=qr['pallet_id'],**extra)
             else:
@@ -206,19 +215,57 @@ class PcVision:
         with self.lock:self.images[data['image_ref']]=cv2.imencode('.jpg',frame)[1].tobytes()
         return data
 
+    def _run_with_preview(self,owner,work):
+        def publish(frame,regions,rotation,captured):
+            with self.lock:
+                if self.inspection_preview_owner is not owner:return
+            height,width=frame.shape[:2]
+            try:
+                preview=frame.copy()
+                thickness=max(2,round(min(height,width)/300))
+                for left,top,right,bottom in regions:
+                    x1,y1=max(0,round(left*width)),max(0,round(top*height))
+                    x2,y2=min(width-1,round(right*width)-1),min(height-1,round(bottom*height)-1)
+                    if x1<=x2 and y1<=y2:
+                        cv2.rectangle(preview,(x1,y1),(x2,y2),(30,230,255),thickness)
+                inverse_rotation={
+                    cv2.ROTATE_90_CLOCKWISE:cv2.ROTATE_90_COUNTERCLOCKWISE,
+                    cv2.ROTATE_180:cv2.ROTATE_180,
+                    cv2.ROTATE_90_COUNTERCLOCKWISE:cv2.ROTATE_90_CLOCKWISE,
+                }.get(rotation)
+                if inverse_rotation is not None:preview=cv2.rotate(preview,inverse_rotation)
+                ok,encoded=cv2.imencode('.jpg',preview)
+            except cv2.error:
+                self.app.logger.warning('CAM3 inspection preview could not be encoded',exc_info=True)
+                return
+            if ok:
+                with self.lock:
+                    if self.inspection_preview_owner is owner:
+                        self.inspection_preview=(encoded.tobytes(),captured)
+        try:
+            return work(publish)
+        finally:
+            with self.lock:
+                if self.inspection_preview_owner is owner:
+                    self.inspection_preview_owner=self.inspection_preview=None
+
     def run_inspection(self,key,work):
-        """Runs work inline, or for the C# engine once in the background per inspection attempt.
+        """Runs work with a transient preview, inline or once on the C# worker.
 
         The key identifies the attempt (job, PAUSE/RESUME generation and frame baseline). Returns
         INSPECTION_PENDING until that attempt's result is ready. A different key discards older work,
         so a result started before a pause is never returned for a later attempt.
         """
-        if self.inspection_worker is None:return work()
+        if self.inspection_worker is None:
+            with self.lock:self.inspection_preview_owner=owner=object()
+            return self._run_with_preview(owner,work)
         with self.lock:
             task=self.inspection_task
             if task is None or task[0]!=key:
+                self.inspection_preview=None
+                self.inspection_preview_owner=owner=object()
                 self._drop_task(task)
-                self.inspection_task=(key,self.inspection_worker.submit(work))
+                self.inspection_task=(key,self.inspection_worker.submit(self._run_with_preview,owner,work))
                 return INSPECTION_PENDING
             if not task[1].done():return INSPECTION_PENDING
             self.inspection_task=None
@@ -227,6 +274,7 @@ class PcVision:
     def discard_inspection(self):
         """Forgets running or finished background work, e.g. when the plant leaves RUNNING."""
         with self.lock:
+            self.inspection_preview_owner=self.inspection_preview=None
             self._drop_task(self.inspection_task);self.inspection_task=None
 
     def _drop_task(self,task):
@@ -246,4 +294,5 @@ class PcVision:
 
     def close(self):
         self.closed.set();self.qr.close()
+        self.discard_inspection()
         if self.inspection_worker is not None:self.inspection_worker.shutdown(wait=False,cancel_futures=True)

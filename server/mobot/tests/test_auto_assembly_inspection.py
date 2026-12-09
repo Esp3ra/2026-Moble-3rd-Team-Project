@@ -96,6 +96,7 @@ class InspectorTests(unittest.TestCase):
                 "ORDER_DB": str(Path(folder) / "orders.sqlite3"),
                 "V1_SETTINGS": dict(
                     inspection_camera="cam1", auto_inspection=True, vision_profile_approved=True, inspection_rotation=90,
+                    camera_indices={"cam1": 0, "cam3": 0},
                 ),
             })
             detector = Mock(version="test")
@@ -107,10 +108,30 @@ class InspectorTests(unittest.TestCase):
                 vision = PcVision(app)
             load.assert_called_once_with(Path(folder) / "assembly-vision", rotation=90)
             sample = (frame, "cam1-frame", now())
-            vision.frames["cam1"] = (time.monotonic(), *sample)
+            vision.frames["cam1"] = vision.frames["cam3"] = (time.monotonic(), *sample)
             self.assertTrue(vision.inspection_ready())
+            raw_jpeg, stamp = vision.jpeg("cam3")
+
+            def detect_with_preview(image):
+                annotated, preview_stamp = vision.jpeg("cam3")
+                self.assertEqual(preview_stamp, stamp)
+                self.assertEqual(vision.jpeg("cam1"), (raw_jpeg, stamp))
+                self.assertNotEqual(annotated, raw_jpeg)
+                raw_view = cv2.imdecode(np.frombuffer(annotated, dtype=np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(raw_view.shape, frame.shape)
+                preview = cv2.rotate(raw_view, cv2.ROTATE_90_CLOCKWISE)
+                for box in inspector.regions.values():
+                    blue, green, red = preview[box.y1, int(box.center[0])]
+                    self.assertGreater(min(green, red), 180)
+                    self.assertLess(blue, 110)
+                return PARTS
+
+            detector.detect.side_effect = detect_with_preview
             with patch.object(vision.qr, "read_now", return_value={"pallet_id": "PALLET-01"}) as read:
-                result = vision.inspect_product(str(uuid4()), str(uuid4()), SPEC, "PALLET-01", sample)
+                result = vision.run_inspection("job", lambda preview: vision.inspect_product(
+                    str(uuid4()), str(uuid4()), SPEC, "PALLET-01", sample, publish_preview=preview))
+            self.assertEqual(vision.jpeg("cam3"), (raw_jpeg, stamp))
+            self.assertEqual(vision.inspection_image(result["image_ref"]), raw_jpeg)
             self.assertIs(read.call_args.args[0][0], frame)
             np.testing.assert_array_equal(detector.detect.call_args.args[0], upright)
             self.assertEqual((result["frame_id"], result["captured_at"]), sample[1:])
