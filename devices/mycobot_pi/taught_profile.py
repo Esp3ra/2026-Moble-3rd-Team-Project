@@ -50,12 +50,30 @@ class TaughtProfile:
     def data(self):
         return deepcopy(self._data)
 
+    @property
+    def rework_enabled(self):
+        return bool(self._data.get('rework_routes'))
+
+    def _checked_steps(self, program, route, sequence_id):
+        steps = resolve_sequence(program, sequence_id)
+        require(len(steps) <= 256, '운영 경로는 256단계 이하입니다.')
+        raw = route['steps']
+        require(raw[0]['kind'] == raw[-1]['kind'] == 'move'
+                and raw[0]['pose'] == raw[-1]['pose'] == self._data['standby_pose_id'],
+                '운영 경로는 승인한 공통 대기 자세에서 시작하고 끝나야 합니다.')
+        limits = self._data['handoff']['empty_gripper_range']
+        grips = [row for row in steps if row['kind'] == 'grip']
+        require(grips and limits[0] <= grips[-1]['value'] <= limits[1]
+                and limits[0] <= grips[-1]['expect_min'] <= grips[-1]['expect_max'] <= limits[1],
+                '마지막 집게 동작은 승인한 빈 집게 범위여야 합니다.')
+        return steps
+
     def validate(self, require_approved=True):
         p = self._data
         object_fields(p, ('version', 'execution_mode', 'route_id', 'route_sha256',
                          'source_sha256', 'layout_id', 'approved', 'approval',
                          'frame', 'part_order', 'standby_pose_id', 'standby',
-                         'handoff', 'cycle_timeout_seconds', 'orders', 'program'))
+                         'handoff', 'cycle_timeout_seconds', 'orders', 'program'), ('rework_routes',))
         require(type(p['version']) is int and p['version'] == 1 and p['execution_mode'] == MODE,
                 '티칭 운영 묶음 형식이 다릅니다.')
         for field in ('route_id', 'layout_id'):
@@ -99,16 +117,27 @@ class TaughtProfile:
             route = program['sequences'].get(entry['sequence_id'])
             require(route is not None and route['part'] is None and route['side'] is None,
                     '검증한 전체 조립 시퀀스를 지정하세요. 부품별 경로를 자동 결합하지 않습니다.')
-            steps = resolve_sequence(program, entry['sequence_id'])
-            require(len(steps) <= 256, '운영 경로는 256단계 이하입니다.')
-            raw = route['steps']
-            require(raw[0]['kind'] == raw[-1]['kind'] == 'move'
-                    and raw[0]['pose'] == raw[-1]['pose'] == p['standby_pose_id'],
-                    '전체 경로는 승인한 공통 대기 자세에서 시작하고 끝나야 합니다.')
-            grips = [row for row in steps if row['kind'] == 'grip']
-            require(grips and limits[0] <= grips[-1]['value'] <= limits[1]
-                    and limits[0] <= grips[-1]['expect_min'] <= grips[-1]['expect_max'] <= limits[1],
-                    '전체 경로의 마지막 집게 동작은 승인한 빈 집게 범위여야 합니다.')
+            self._checked_steps(program, route, entry['sequence_id'])
+        reworks = p.get('rework_routes', [])
+        require(isinstance(reworks, list) and len(reworks) <= 54, '재작업 경로 목록 형식 오류')
+        rework_keys = set()
+        for entry in reworks:
+            object_fields(entry, ('spec','slot','sequence_id','evidence'))
+            order, slot = spec(entry['spec']), entry['slot']
+            require(type(slot) is str and slot in contracts.REWORK_SLOTS, '재작업 부위 오류')
+            fingerprint = digest(order)
+            key = (fingerprint,slot)
+            require(fingerprint in seen and key not in rework_keys, '재작업 경로는 승인한 주문·부위마다 한 개입니다.')
+            rework_keys.add(key)
+            text(entry['evidence'],400)
+            text(entry['sequence_id'],160)
+            route = program['sequences'].get(entry['sequence_id'])
+            side, field = contracts.REWORK_SLOTS[slot]
+            code = order[field]
+            metadata = (code,None) if slot=='HEAD' else ('A'+code[-1],side)
+            require(route is not None and (route['part'],route['side'])==metadata,
+                    '재작업 경로의 부품과 방향이 주문의 누락 부위와 다릅니다.')
+            self._checked_steps(program, route, entry['sequence_id'])
         return self
 
     def resolve_order(self, specification):
@@ -121,25 +150,42 @@ class TaughtProfile:
     def validate_command(self, command):
         self.validate()
         contracts.command(command)
-        require(command['device_id'] == 'ARM' and command['action'] == 'ASSEMBLE', 'ARM 조립 명령이 아닙니다.')
+        require(command['device_id'] == 'ARM' and command['action'] in ('ASSEMBLE',contracts.REWORK_ACTION),
+                'ARM 조립·재작업 명령이 아닙니다.')
         params = command['params']
         require(params.get('execution_mode') == MODE and params.get('route_id') == self._data['route_id']
-                and params.get('route_sha256') == self.route_sha256 and params.get('part_order') == ORDER,
+                and params.get('route_sha256') == self.route_sha256,
                 '서버와 ARM의 승인 경로가 다릅니다.', 422, 'STALE_CALIBRATION')
-        self.resolve_order(params['spec'])
+        if command['action']==contracts.REWORK_ACTION:
+            self.resolve_rework(params['spec'], params['slot'])
+        else:
+            self.resolve_order(params['spec'])
         return deepcopy(params['spec'])
+
+    def resolve_rework(self, specification, slot):
+        self.validate()
+        wanted = spec(specification)
+        entry = next((row for row in self._data.get('rework_routes', [])
+                      if row['spec']==wanted and row['slot']==slot),None)
+        require(entry is not None, '검증한 주문·부위 재작업 경로가 없습니다.',422,'STALE_CALIBRATION')
+        return resolve_sequence(self._data['program'],entry['sequence_id'])
 
     def server_settings(self):
         self.validate(require_approved=False)
         orders = [deepcopy(row['spec']) for row in self._data['orders']]
-        return dict(execution_mode=MODE, taught_route_id=self._data['route_id'],
+        settings = dict(execution_mode=MODE, taught_route_id=self._data['route_id'],
                     taught_route_sha256=self.route_sha256,
                     enabled_parts=sorted({code for order in orders for code in order.values()}),
                     allowed_specs=orders)
+        if self.rework_enabled:
+            settings['allowed_rework'] = [{'spec':deepcopy(row['spec']),'slot':row['slot']}
+                                          for row in self._data['rework_routes']]
+        return settings
 
 
 def export_bundle(program_bytes, orders, route_id, layout_id, teach_state_path,
-                  *, approved_by=None, valid_until=None, evidence=None, cycle_timeout_seconds=600):
+                  *, approved_by=None, valid_until=None, evidence=None, cycle_timeout_seconds=600,
+                  rework_routes=None):
     """Export exact full-route references. No default GUI selection or implied approval."""
     program = validate_project(json.loads(program_bytes.decode('utf-8-sig')))
     require(bool(orders), '주문과 전체 시퀀스 매핑이 필요합니다.')
@@ -156,6 +202,8 @@ def export_bundle(program_bytes, orders, route_id, layout_id, teach_state_path,
                 standby={k: deepcopy(standby[k]) for k in ('angles', 'coords')},
                 handoff=dict(teach_state_path=teach_state_path, empty_gripper_range=[90, 100]),
                 cycle_timeout_seconds=cycle_timeout_seconds, orders=deepcopy(orders), program=deepcopy(program))
+    if rework_routes is not None:
+        data['rework_routes'] = deepcopy(rework_routes)
     data['route_sha256'] = bundle_digest(data)
     TaughtProfile(data).validate(require_approved=approved)
     return data
@@ -177,6 +225,7 @@ def main():
     parser.add_argument('--approved-by', help='Explicit production route approval; omitted exports a non-executable candidate')
     parser.add_argument('--valid-until')
     parser.add_argument('--evidence', help='Reference to the exact full-route physical acceptance record')
+    parser.add_argument('--rework-routes', type=Path, help='JSON list of tested order/slot/sequence/evidence mappings')
     args = parser.parse_args()
     require(not args.output.exists(), '기존 운영 묶음을 덮어쓰지 않습니다.')
     if args.orders is not None:
@@ -193,8 +242,10 @@ def main():
             parser.error('--sequence requires --head, --left and --right')
         mapping = [dict(spec=dict(target_head_id=args.head, target_arm_l_id=args.left, target_arm_r_id=args.right),
                         sequence_id=args.sequence)]
+    rework_routes = json.loads(args.rework_routes.read_text(encoding='utf-8-sig')) if args.rework_routes else None
     data = export_bundle(args.program.read_bytes(), mapping, args.route_id, args.layout_id, args.teach_state,
-                         approved_by=args.approved_by, valid_until=args.valid_until, evidence=args.evidence)
+                         approved_by=args.approved_by, valid_until=args.valid_until, evidence=args.evidence,
+                         rework_routes=rework_routes)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('x', encoding='utf-8') as output:
         json.dump(data, output, ensure_ascii=False, indent=2, allow_nan=False)

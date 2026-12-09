@@ -10,6 +10,8 @@ from factory_v1 import contracts
 from factory_v1.common import Fault, dump, identifier, now, require, uid
 from .assembly import Assembly, Profile, SLOTS
 
+ARM_MOTIONS = ('ASSEMBLE', contracts.REWORK_ACTION)
+
 
 class ArmAdapter:
     def __init__(self, config, driver, profile):
@@ -96,7 +98,8 @@ class ArmAdapter:
 
     def submit(self, data, boot):
         contracts.command(data)
-        require(data['device_id'] == 'ARM' and data['action'] in ('ASSEMBLE', 'PAUSE', 'RESUME'), 'ARM 명령이 아닙니다.', 422, 'UNSUPPORTED_VERSION')
+        require(data['device_id'] == 'ARM' and data['action'] in (*ARM_MOTIONS, 'PAUSE', 'RESUME'),
+                'ARM 명령이 아닙니다.', 422, 'UNSUPPORTED_VERSION')
         with self.transaction() as db:
             require(boot == self.boot, '장비 부팅 세대가 바뀌었습니다.', 409, 'CONFLICT', 'QUERY_FIRST')
             previous = db.execute('SELECT * FROM commands WHERE command_id=?', (data['command_id'],)).fetchone()
@@ -106,13 +109,17 @@ class ArmAdapter:
             require(self.online, '로봇 연결과 좌표 기준을 확인하세요.', 503, 'DEVICE_UNAVAILABLE', 'OPERATOR')
             pending = db.execute("SELECT body FROM commands WHERE state IN ('ACCEPTED','RUNNING')").fetchall()
             commands = [json.loads(row[0]) for row in pending]
-            require(not any(c['action'] != 'ASSEMBLE' for c in commands), '정지·재개 명령 처리 중입니다.', 409, 'CONFLICT')
-            motions = [c for c in commands if c['action'] == 'ASSEMBLE']
+            require(not any(c['action'] not in ARM_MOTIONS for c in commands), '정지·재개 명령 처리 중입니다.', 409, 'CONFLICT')
+            motions = [c for c in commands if c['action'] in ARM_MOTIONS]
             if motions: require(data['cycle_id'] == motions[0]['cycle_id'], '활성 회차가 다릅니다.', 409, 'STALE_CYCLE')
-            if data['action'] == 'ASSEMBLE':
+            if data['action'] in ARM_MOTIONS:
                 require(not self.fault and not self.paused and not motions, 'ARM 작업·정지·복구 상태를 확인하세요.', 409, 'BAD_TRANSITION')
-                # One physical assembly per cycle, even if the caller changes command_id.
-                require(not db.execute("SELECT 1 FROM commands WHERE json_extract(body,'$.cycle_id')=? AND json_extract(body,'$.action')='ASSEMBLE'", (data['cycle_id'],)).fetchone(), '이미 사용된 조립 회차입니다.', 409, 'STALE_CYCLE')
+                require(not db.execute("SELECT 1 FROM commands WHERE json_extract(body,'$.cycle_id')=? "
+                                       "AND json_extract(body,'$.action')=?",(data['cycle_id'],data['action'])).fetchone(),
+                        '이미 해당 회차의 동작을 요청했습니다.',409,'STALE_CYCLE')
+                if data['action']==contracts.REWORK_ACTION:
+                    require(self.taught and self.profile.rework_enabled,'승인한 티칭 재작업 기능이 없습니다.',422,'UNSUPPORTED_VERSION')
+                    self._require_rework_origin(db,data)
                 self.profile.validate_command(data)
             elif data['action'] == 'RESUME':
                 prior = db.execute('SELECT body,state,boot FROM commands WHERE command_id=?', (data['params']['pause_command_id'],)).fetchone()
@@ -121,6 +128,16 @@ class ArmAdapter:
             self.last_controller = time.monotonic()
             db.execute("INSERT INTO commands(command_id,body,boot,state,updated_at) VALUES(?,?,?,'ACCEPTED',?)", (data['command_id'], dump(data), self.boot, now()))
             return self.result(db.execute('SELECT * FROM commands WHERE command_id=?', (data['command_id'],)).fetchone())
+
+    def _require_rework_origin(self, db, command):
+        params = command['params']
+        row = db.execute('SELECT * FROM commands WHERE command_id=?',(params['assembly_command_id'],)).fetchone()
+        require(row and row['state']=='COMPLETED' and row['boot']==self.boot and row['result_event_id'],
+                '같은 부팅의 조립 완료 증거가 필요합니다.',409,'STALE_CYCLE')
+        assembly = json.loads(row['body'])
+        require(assembly['action']=='ASSEMBLE' and assembly['cycle_id']==command['cycle_id']
+                and all(assembly['params'].get(key)==params[key] for key in ('spec','route_id','route_sha256')),
+                '이전 조립 회차·주문·경로와 다릅니다.',409,'STALE_CYCLE')
 
     def placement(self, command_id, checkpoint_id, body, boot):
         require(not self.taught, '관절 경로 실행은 CAM2 장착 좌표를 사용하지 않습니다.',
@@ -144,10 +161,13 @@ class ArmAdapter:
         with self.lock:
             row = self.db.execute("SELECT * FROM commands WHERE state IN ('ACCEPTED','RUNNING') ORDER BY rowid LIMIT 1").fetchone()
             last = self.db.execute("SELECT command_id FROM commands WHERE state='COMPLETED' ORDER BY rowid DESC LIMIT 1").fetchone()
+            capabilities = [contracts.TAUGHT_CAPABILITY if self.taught else contracts.REFRESH_CAPABILITY]
+            if self.taught and self.profile.rework_enabled:
+                capabilities.append(contracts.REWORK_CAPABILITY)
             return dict(device_id='ARM', boot_id=self.boot, mode='AUTO', state='FAULT' if self.fault else 'UNKNOWN' if not self.online or not self.configured() else 'PAUSED' if self.paused else 'BUSY' if row else 'IDLE',
                         cycle_id=json.loads(row['body'])['cycle_id'] if row else None, active_command_id=row['command_id'] if row else None,
                         last_completed_command_id=last[0] if last else None, observed_at=now(), online=self.online,
-                        capabilities=[contracts.TAUGHT_CAPABILITY if self.taught else contracts.REFRESH_CAPABILITY])
+                        capabilities=capabilities)
 
     def command(self, command_id):
         identifier(command_id)
@@ -209,18 +229,22 @@ class ArmAdapter:
             if self.taught:
                 # run() acknowledges recorded controller steps, not the held
                 # component or magnetic attachment. Keep a distinct event.
-                steps = self.profile.resolve_order(spec)
+                params = command['params']
+                rework = command['action']==contracts.REWORK_ACTION
+                steps = self.profile.resolve_rework(spec,params['slot']) if rework else self.profile.resolve_order(spec)
                 result = self.driver.execute_steps(steps)
                 require(result.get('completed_steps') == len(steps)
                         and result.get('physical_assembly_verified') is False,
                         '티칭 동작 완료 응답이 불완전합니다.', 503, 'RECONCILE_REQUIRED', 'OPERATOR')
                 self.gate()
-                self._complete(command, contracts.TAUGHT_COMPLETED,
-                               dict(route_id=self.profile.data['route_id'],
-                                    route_sha256=self.profile.route_sha256,
-                                    completed_parts=list(contracts.TAUGHT_PARTS),
-                                    standby_verified=True, controller_execution_completed=True,
-                                    physical_assembly_verified=False))
+                evidence = dict(route_id=self.profile.data['route_id'],route_sha256=self.profile.route_sha256,
+                                **contracts.TAUGHT_EVIDENCE)
+                if rework:
+                    evidence.update(slot=params['slot'],previous_inspection_id=params['previous_inspection_id'])
+                    self._complete(command,contracts.REWORK_COMPLETED,evidence)
+                else:
+                    evidence['completed_parts']=list(contracts.TAUGHT_PARTS)
+                    self._complete(command,contracts.TAUGHT_COMPLETED,evidence)
                 return
             done = []
             assembly = Assembly(self.profile, self.driver, self.audit)
@@ -272,7 +296,8 @@ class ArmAdapter:
             while not self.stop.is_set():
                 self.gate()
                 with self.lock:
-                    row = self.db.execute("SELECT body FROM commands WHERE state='ACCEPTED' AND json_extract(body,'$.action')='ASSEMBLE' ORDER BY rowid LIMIT 1").fetchone()
+                    row = self.db.execute("SELECT body FROM commands WHERE state='ACCEPTED' "
+                                          "AND json_extract(body,'$.action') IN (?,?) ORDER BY rowid LIMIT 1",ARM_MOTIONS).fetchone()
                 if row: self.execute(json.loads(row[0]))
                 if self.fault: break
                 self.driver.health()

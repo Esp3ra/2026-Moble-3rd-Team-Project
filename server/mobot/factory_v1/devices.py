@@ -45,10 +45,11 @@ class HttpDevice:
 
 
 class SimDevice:
-    def __init__(self,device,clock=time.time,execution_mode=LEGACY_MODE):
+    def __init__(self,device,clock=time.time,execution_mode=LEGACY_MODE,rework_enabled=False):
         self.device,self.clock=device,clock
         require(execution_mode in (LEGACY_MODE,contracts.TAUGHT_MODE),'모의 ARM 실행 방식 오류')
         self.execution_mode=execution_mode
+        self.rework_enabled=rework_enabled and execution_mode==contracts.TAUGHT_MODE
         self.boot=uid();self.records={};self.payloads={};self.log=[]
         self.active=None;self.control=None;self.due=0.;self.left=0.;self.paused=False
         self.last=None;self.lock=__import__('threading').RLock()
@@ -77,6 +78,10 @@ class SimDevice:
             if action=='ASSEMBLE':
                 require(contracts.is_taught(data['params'])==(self.execution_mode==contracts.TAUGHT_MODE),
                         '모의 ARM 실행 방식과 명령이 다릅니다.',422,'UNSUPPORTED_VERSION')
+            if action==contracts.REWORK_ACTION:
+                require(self.rework_enabled,'모의 ARM 재작업이 설정되지 않았습니다.',422,'UNSUPPORTED_VERSION')
+                require(not any(row['cycle_id']==data['cycle_id'] and json.loads(self.payloads[key])['action']==action
+                                for key,row in self.records.items()),'이미 요청된 재작업입니다.',409,'STALE_CYCLE')
             if action in ('PAUSE','RESUME'):
                 require(self.control is None,'제어권 변경 요청 처리 중입니다.',409,'CONFLICT')
                 if action=='RESUME':
@@ -105,7 +110,7 @@ class SimDevice:
             if command['action']=='PAUSE':
                 self.left=max(0,self.due-self.clock());self.paused=True
                 self.emit(command,'DEVICE_PAUSED',contracts.PAUSED[self.device])
-                if self.active and self.active['action']=='ASSEMBLE' and contracts.is_taught(self.active['params']):
+                if self.active and contracts.is_taught(self.active['params']):
                     interrupted=self.active;self.active=None;self.fault=True
                     failure=Fault(503,'RECONCILE_REQUIRED',
                                   '티칭 경로 실행 중 정지했습니다. 중간 명령을 재전송하지 않으며 현장 대조가 필요합니다.','OPERATOR').body
@@ -115,7 +120,7 @@ class SimDevice:
                 self.emit(command,'DEVICE_RESUMED',{})
         if self.active and not self.paused and self.clock()>=self.due:
             command=self.active
-            taught=command['action']=='ASSEMBLE' and contracts.is_taught(command['params'])
+            taught=contracts.is_taught(command['params'])
             if command['action']=='ASSEMBLE' and not taught and 'part_order' in command['params']:
                 if self.checkpoint:return
                 order=command['params']['part_order']
@@ -130,9 +135,13 @@ class SimDevice:
             self.active=None
             if taught:
                 params=command['params']
-                self.emit(command,contracts.TAUGHT_COMPLETED,dict(route_id=params['route_id'],route_sha256=params['route_sha256'],
-                    completed_parts=list(contracts.TAUGHT_PARTS),standby_verified=True,
-                    controller_execution_completed=True,physical_assembly_verified=False))
+                detail=dict(route_id=params['route_id'],route_sha256=params['route_sha256'],**contracts.TAUGHT_EVIDENCE)
+                if command['action']==contracts.REWORK_ACTION:
+                    detail.update(slot=params['slot'],previous_inspection_id=params['previous_inspection_id'])
+                    self.emit(command,contracts.REWORK_COMPLETED,detail)
+                else:
+                    detail['completed_parts']=list(contracts.TAUGHT_PARTS)
+                    self.emit(command,contracts.TAUGHT_COMPLETED,detail)
                 return
             kind=next(kind for kind,rule in contracts.EVENT_RULES.items() if rule[1]==command['action'])
             detail={k:(command['params']['destination'] if k=='destination' else v) for k,v in contracts.EVENT_RULES[kind][2].items()}
@@ -142,11 +151,13 @@ class SimDevice:
     def status(self):
         with self.lock:
             self.update()
+            capabilities=[contracts.TAUGHT_CAPABILITY if self.execution_mode==contracts.TAUGHT_MODE
+                          else contracts.REFRESH_CAPABILITY]
+            if self.rework_enabled:capabilities.append(contracts.REWORK_CAPABILITY)
             return dict(device_id=self.device,boot_id=self.boot,mode='AUTO',state='FAULT' if self.fault else 'PAUSED' if self.paused else 'BUSY' if self.active or self.control else 'IDLE',
                 cycle_id=self.active['cycle_id'] if self.active else None,active_command_id=self.active['command_id'] if self.active else None,
                 last_completed_command_id=self.last,observed_at=now(),online=not self.fault,
-                **({'capabilities':[contracts.TAUGHT_CAPABILITY if self.execution_mode==contracts.TAUGHT_MODE
-                                    else contracts.REFRESH_CAPABILITY]} if self.device=='ARM' else {}))
+                **({'capabilities':capabilities} if self.device=='ARM' else {}))
 
     def placement(self,command_id,key,body,boot):
         with self.lock:
