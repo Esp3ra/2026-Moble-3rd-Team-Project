@@ -35,8 +35,8 @@ public sealed partial class DashboardViewModel
             value ??= "";
             if (orderSearch == value) return;
             orderSearch = value;
-            Notify();
             PublishOrders();
+            Notify();
         }
     }
 
@@ -48,8 +48,8 @@ public sealed partial class DashboardViewModel
             value ??= All;
             if (orderState == value) return;
             orderState = value;
-            Notify();
             PublishOrders();
+            Notify();
         }
     }
 
@@ -78,8 +78,8 @@ public sealed partial class DashboardViewModel
 
     private IReadOnlyList<HistoryV1> historyRows = [];
     private string? historyCursor;
-    private bool historyCursorInvalid, historyLoaded, historyReading;
-    private int historyVersion;
+    private bool historyCursorInvalid, historyLoaded;
+    private CancellationTokenSource? historyRead;
     private string latestHistoryError = "", moreHistoryError = "";
     private string historyFilter = All;
     private bool publishingHistory;
@@ -105,7 +105,7 @@ public sealed partial class DashboardViewModel
         get => selectedHistory;
         set
         {
-            if (publishingHistory) return;
+            if (publishingHistory || (value is not null && !History.Contains(value))) return;
             var sameTarget = selectedHistory?.RecordId == value?.RecordId &&
                 selectedHistory?.OrderId == value?.OrderId && selectedHistory?.CycleId == value?.CycleId &&
                 selectedHistory?.CommandId == value?.CommandId;
@@ -149,7 +149,7 @@ public sealed partial class DashboardViewModel
         get
         {
             if (selected is null) return "이력을 볼 주문을 선택하세요.";
-            if (historyReading) return "이력 조회 중…";
+            if (historyRead is not null) return "이력 조회 중…";
             if (latestHistoryError.Length > 0) return latestHistoryError;
             if (moreHistoryError.Length > 0) return moreHistoryError;
             if (!historyLoaded) return "이력 조회 대기";
@@ -158,14 +158,16 @@ public sealed partial class DashboardViewModel
     }
 
     public bool CanLoadMoreHistory =>
-        connected && !historyReading && !historyCursorInvalid && historyCursor is not null;
+        selected is not null && connected && historyRead is null && !historyCursorInvalid && historyCursor is not null;
 
     private void ResetOrderHistory()
     {
-        historyVersion++;
+        var previousRead = historyRead;
+        historyRead = null;
+        previousRead?.Cancel();
         historyRows = [];
         historyCursor = null;
-        historyLoaded = historyCursorInvalid = historyReading = false;
+        historyLoaded = historyCursorInvalid = false;
         latestHistoryError = moreHistoryError = "";
         historyFilter = All;
         Notify(nameof(HistoryFilter));
@@ -240,15 +242,15 @@ public sealed partial class DashboardViewModel
 
     private async Task<HistoryPageV1?> ReadLatestHistoryAsync(Uri server, string orderId, CancellationToken ct)
     {
-        if (historyReading) return null;
-        var version = historyVersion;
-        historyReading = true;
+        if (historyRead is not null) return null;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        historyRead = read;
+        ct = read.Token;
         NotifyHistory();
         try
         {
             var firstPage = await ReadHistoryPageAsync(server, orderId, null, ct);
             ct.ThrowIfCancellationRequested();
-            if (version != historyVersion) return null;
 
             var repairingCursor = historyCursorInvalid;
             var knownIds = (repairingCursor ? historyRows.TakeLast(1) : historyRows)
@@ -262,7 +264,6 @@ public sealed partial class DashboardViewModel
                 if (!seenCursors.Add(freshCursor)) throw new JsonException("이력 페이지 커서가 반복됩니다.");
                 var page = await ReadHistoryPageAsync(server, orderId, freshCursor, ct);
                 ct.ThrowIfCancellationRequested();
-                if (version != historyVersion) return null;
                 rows.AddRange(page.Events);
                 freshCursor = page.NextCursor;
             }
@@ -278,17 +279,13 @@ public sealed partial class DashboardViewModel
         }
         catch (Exception error) when (error is HttpRequestException or JsonException or IOException or OperationCanceledException)
         {
-            if (version == historyVersion && !ct.IsCancellationRequested)
-                latestHistoryError = "최신 이력 조회 실패 · " + error.Message;
+            if (ct.IsCancellationRequested) return null;
+            latestHistoryError = "최신 이력 조회 실패 · " + error.Message;
             throw;
         }
         finally
         {
-            if (version == historyVersion)
-            {
-                historyReading = false;
-                NotifyHistory();
-            }
+            FinishHistoryRead(read);
         }
     }
 
@@ -296,39 +293,41 @@ public sealed partial class DashboardViewModel
     {
         if (!CanLoadMoreHistory || historyCursor is not { } cursor ||
             selected is not { } order || polling is null) return;
-        var ct = polling.Token;
-        var version = historyVersion;
-        historyReading = true;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(polling.Token);
+        historyRead = read;
+        var ct = read.Token;
         NotifyHistory();
         try
         {
             var page = await ReadHistoryPageAsync(new Uri(ServerAddress), order.OrderId, cursor, ct);
             ct.ThrowIfCancellationRequested();
-            if (version != historyVersion) return;
             moreHistoryError = "";
             historyCursor = page.NextCursor;
             MergeHistory(historyRows.Concat(page.Events));
             if (Inspection is null) await ReadChosenInspectionAsync();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
+        catch (HttpRequestException error) when (!ct.IsCancellationRequested && error.StatusCode == HttpStatusCode.Unauthorized)
         {
             SessionExpired?.Invoke();
         }
         catch (Exception error) when (error is HttpRequestException or JsonException or IOException or OperationCanceledException)
         {
-            if (version != historyVersion || ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) return;
             historyCursorInvalid = error is HttpRequestException { StatusCode: HttpStatusCode.BadRequest };
             moreHistoryError = "이전 이력 조회 실패 · " + error.Message;
         }
         finally
         {
-            if (version == historyVersion)
-            {
-                historyReading = false;
-                NotifyHistory();
-            }
+            FinishHistoryRead(read);
         }
+    }
+
+    private void FinishHistoryRead(CancellationTokenSource read)
+    {
+        if (historyRead != read) return;
+        historyRead = null;
+        NotifyHistory();
     }
 
     private sealed record ReconcileAttempt(

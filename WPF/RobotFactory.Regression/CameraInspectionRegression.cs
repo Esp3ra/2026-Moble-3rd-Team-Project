@@ -2,6 +2,7 @@ using System.Net.Http;
 using System.Net;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using RobotFactory.Admin.Services;
 using RobotFactory.Admin.ViewModels;
@@ -70,46 +71,109 @@ static partial class Program
         using (var wire = new ManagementWire())
         using (var http = new HttpClient(wire))
         {
-            var model = new DashboardViewModel(new FactoryApiClient(http))
+            DashboardViewModel NewSession() => new(new FactoryApiClient(http))
                 { AdminToken = "test-only", OrderState = "전체", CameraTabVisible = false };
+            var model = NewSession();
             var screen = CreateManagementView(model);
             // Exercise the real photo button without opening a live camera connection.
             ((FrameworkElement)screen.FindName("CamerasCard")).Visibility = Visibility.Collapsed;
             var host = new Window { Content = screen, Width = 1200, Height = 900, ShowInTaskbar = false };
-            Window? photoWindow = null;
+            var button = Descendants<Button>(screen).Single(item => Equals(item.Content, "검사 사진 보기"));
+            IEnumerable<InspectionPhotoWindow> VisiblePhotos() =>
+                host.OwnedWindows.OfType<InspectionPhotoWindow>().Where(window => window.IsVisible);
+            void ClickPhoto() => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            async Task<InspectionPhotoWindow> WaitForPhotoAsync()
+            {
+                await Until(() => VisiblePhotos().Any());
+                return VisiblePhotos().Single();
+            }
+
+            async Task<InspectionPhotoWindow> OpenPhotoAsync()
+            {
+                await Until(() => model.CanViewImage && button.IsEnabled);
+                ClickPhoto();
+                return await WaitForPhotoAsync();
+            }
+
+            async Task<TaskCompletionSource> HoldEarlierPhotoAsync()
+            {
+                await Until(() => model.InspectionChoices.Any(choice => choice.Target.InspectionId == wire.First));
+                model.SelectedInspectionChoice = model.InspectionChoices.Single(choice => choice.Target.InspectionId == wire.First);
+                await Until(() => model.Inspection?.InspectionId == wire.First.ToString() && button.IsEnabled);
+                var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.PhotoWaiting = false;
+                wire.HoldFirstPhoto = reply;
+                ClickPhoto();
+                await Until(() => wire.PhotoWaiting);
+                return reply;
+            }
+
             try
             {
                 host.Show();
-                await Until(() => model.Inspection?.InspectionId == wire.Second.ToString() && model.CanViewImage);
-                var button = Descendants<Button>(screen).Single(item => Equals(item.Content, "검사 사진 보기"));
-                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Until(() => Application.Current.Windows.Cast<Window>().Any(window => window.Title == "보관 검사 사진"));
-                photoWindow = Application.Current.Windows.Cast<Window>().Single(window => window.Title == "보관 검사 사진");
-                var image = Descendants<System.Windows.Controls.Image>(photoWindow).Single();
+                var reply = await HoldEarlierPhotoAsync();
+                var reads = wire.PhotoReads;
+                wire.PhotoResponse = HttpStatusCode.ServiceUnavailable;
+                ClickPhoto();
+                Check(reads == 1 && wire.PhotoReads == reads && !VisiblePhotos().Any(),
+                    $"a repeated photo click while loading keeps the original GET: expected {reads}, got {wire.PhotoReads}");
+                wire.PhotoResponse = HttpStatusCode.OK;
+                reply.SetResult();
+                var photoWindow = await WaitForPhotoAsync();
+                var image = Descendants<Image>(photoWindow).Single();
+                Check(wire.PhotoReads == reads && image.Source is BitmapSource { PixelWidth: 8 },
+                    "one successful GET opens a single window for the requested photo");
+
+                ClickPhoto();
+                Check(VisiblePhotos().Single() == photoWindow && wire.PhotoReads == reads,
+                    "a repeated photo click activates the same window without another download");
                 var zoom = Descendants<Slider>(photoWindow).Single();
                 var width = image.Width;
                 zoom.Value = 2;
                 Check(Math.Abs(image.Width - width * 2) < .01 && image.Stretch == System.Windows.Media.Stretch.Uniform,
                     "photo zoom preserves its source aspect ratio");
+                photoWindow.Close();
+                wire.PhotoResponse = HttpStatusCode.ServiceUnavailable;
+                ClickPhoto();
+                await Until(() => model.InspectionPhotoStatus == "보관 사진 조회 실패");
+                Check(wire.PhotoReads == reads + 1 && !VisiblePhotos().Any(), "failed photo requests leave the window closed");
+                wire.PhotoResponse = HttpStatusCode.OK;
+                photoWindow = await OpenPhotoAsync();
+                Check(wire.PhotoReads == reads + 2, "an explicit retry after failure makes a new GET and opens the photo");
+                image = Descendants<Image>(photoWindow).Single();
                 model.ClearSession();
                 await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
-                Check(!photoWindow.IsVisible,
+                Check(screen.IsLoaded && !photoWindow.IsVisible,
                     "clearing session credentials closes an open inspection photo even before dashboard unload");
                 Check(image.Source is null, "closed photo windows release their displayed evidence");
 
-                model.AdminToken = "test-only";
-                model.OrderState = "전체";
-                await model.StartAsync();
-                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Until(() => Application.Current.Windows.Cast<Window>().Any(window => window.Title == "보관 검사 사진"));
-                photoWindow = Application.Current.Windows.Cast<Window>().Single(window => window.Title == "보관 검사 사진");
+                model = NewSession();
+                screen.DataContext = model;
+                photoWindow = await OpenPhotoAsync();
                 model.ReportSessionExpired();
                 await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
-                Check(!photoWindow.IsVisible, "a session-revocation event directly closes an open photo");
+                Check(!photoWindow.IsVisible && photoWindow.Content is null,
+                    "a session-revocation event directly closes an open photo and releases its content");
+
+                reply = await HoldEarlierPhotoAsync();
+                model = NewSession();
+                screen.DataContext = model;
+                reply.SetResult();
+                photoWindow = await OpenPhotoAsync();
+                Check(Descendants<Image>(photoWindow).Single().Source is BitmapSource { PixelWidth: 12 },
+                    "a delayed photo from a replaced session cannot open in the new dashboard");
+                photoWindow.Close();
+
+                photoWindow = await OpenPhotoAsync();
+                model = NewSession();
+                screen.DataContext = model;
+                Check(screen.IsLoaded && !photoWindow.IsVisible && photoWindow.Content is null,
+                    "replacing the dashboard closes the previous session's photo before the view unloads");
+                Check(await OpenPhotoAsync() != photoWindow, "the replacement dashboard opens its own photo window");
             }
             finally
             {
-                photoWindow?.Close();
                 host.Close();
                 model.Stop();
             }

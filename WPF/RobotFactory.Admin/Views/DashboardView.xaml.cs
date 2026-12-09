@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using RobotFactory.Admin.ViewModels;
@@ -5,25 +6,74 @@ namespace RobotFactory.Admin.Views;
 public partial class DashboardView:UserControl
 {
  private Window? qrRoiWindow;
+ private InspectionPhotoWindow? inspectionPhotoWindow;
  private QrRoiViewModel? qrViewer;
+ private DashboardViewModel? activeDashboard;
  public DashboardView()
  {
   InitializeComponent();
-  Loaded+=async(_,_)=>{UpdateQrPreview();if(Model is {} m){m.CameraTabVisible=CameraGrid.IsVisible;await m.StartAsync();}};
-  Unloaded+=(_,_)=>{managementWindow?.Close();historyWindow?.Close();qrRoiWindow?.Close();ReleaseQrViewer();NewPassword.Clear();Model?.Stop();};
+  Loaded += async (_, _) => await BindDashboardAsync(Model);
+  Unloaded += (_, _) => DetachDashboard();
+  DataContextChanged += async (_, e) =>
+  {
+   if (IsLoaded) await BindDashboardAsync(e.NewValue as DashboardViewModel);
+  };
  }
+
+ private async Task BindDashboardAsync(DashboardViewModel? dashboard)
+ {
+  if (ReferenceEquals(activeDashboard, dashboard)) return;
+  DetachDashboard();
+  if (dashboard is null) return;
+
+  activeDashboard = dashboard;
+  dashboard.PropertyChanged += DashboardPropertyChanged;
+  dashboard.CameraTabVisible = CameraGrid.IsVisible;
+  UpdateQrPreview();
+  if (ReferenceEquals(activeDashboard, dashboard) && dashboard.HasSession)
+   await dashboard.StartAsync();
+ }
+
+ private void DetachDashboard()
+ {
+  var dashboard = activeDashboard;
+  activeDashboard = null;
+  if (dashboard is not null) dashboard.PropertyChanged -= DashboardPropertyChanged;
+  CloseDashboardWindows();
+  NewPassword.Clear();
+  dashboard?.Stop();
+ }
+
+ private void DashboardPropertyChanged(object? sender, PropertyChangedEventArgs e)
+ {
+  if (activeDashboard is not { } dashboard) return;
+  if (e.PropertyName == nameof(DashboardViewModel.HasSession) && !dashboard.HasSession)
+   DetachDashboard();
+  else if (e.PropertyName == nameof(DashboardViewModel.CanOpenManagement) && !dashboard.CanOpenManagement)
+   managementWindow?.Close();
+ }
+
+ private void CloseDashboardWindows()
+ {
+  inspectionPhotoWindow?.Close();
+  managementWindow?.Close();
+  historyWindow?.Close();
+  qrRoiWindow?.Close();
+  ReleaseQrViewer();
+ }
+
  private void QrPreview_VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)=>UpdateQrPreview();
  private void CameraGrid_VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)
- {if(Model is {} model)model.CameraTabVisible=(bool)e.NewValue;}
+ {if(activeDashboard is {} model)model.CameraTabVisible=(bool)e.NewValue;}
  private void UpdateQrPreview()
  {
-  if(!IsLoaded || QrPreview is null)return;
+  if(activeDashboard is not { HasSession: true } dashboard)return;
   if(!QrPreview.IsVisible && qrRoiWindow is null){ReleaseQrViewer();return;}
-  if(qrViewer is null && Model is {} model)
+  if(qrViewer is null && dashboard.CreateQrViewer() is { } viewer)
   {
-   qrViewer=new QrRoiViewModel(new Uri(model.ServerAddress),model.AdminToken,model.ReportSessionExpired,canConfigure:model.IsSuperAdmin);
-   QrPreview.DataContext=qrViewer;
-   qrViewer.Start();
+   qrViewer = viewer;
+   QrPreview.DataContext = viewer;
+   viewer.Start();
   }
  }
  private void ReleaseQrViewer()
@@ -32,24 +82,31 @@ public partial class DashboardView:UserControl
  }
  private void QrRoi_Click(object s,RoutedEventArgs e)
  {
-  if(qrRoiWindow is not null){qrRoiWindow.Activate();return;}
+  if (ActivatePanel(qrRoiWindow)) return;
   UpdateQrPreview();
   if(qrViewer is null)return;
   qrRoiWindow=new Window{Title="CAM 01 · 실시간 QR ROI",WindowState=WindowState.Maximized,WindowStartupLocation=WindowStartupLocation.CenterOwner,Owner=Window.GetWindow(this),Content=new QrRoiView{DataContext=qrViewer}};
   qrRoiWindow.ContentRendered+=MainWindow.FitFirstRestore;
-  qrRoiWindow.Closed+=(_,_)=>{qrRoiWindow=null;UpdateQrPreview();};qrRoiWindow.Show();
+  qrRoiWindow.Closed += (sender, _) =>
+  {
+   ((Window)sender!).Content = null;
+   qrRoiWindow = null;
+   UpdateQrPreview();
+  };
+  qrRoiWindow.Show();
  }
  private DashboardViewModel? Model=>DataContext as DashboardViewModel;
  private async void Reconcile_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.ReconcileAsync();}
  private async void Image_Click(object sender, RoutedEventArgs e)
  {
-  if (Model is not { } model || await model.InspectionImageAsync() is not { } photo ||
-      !IsLoaded || !ReferenceEquals(Model, model) || !model.IsCurrentInspectionPhoto(photo)) return;
+  if (ActivatePanel(inspectionPhotoWindow) || activeDashboard is not { HasSession: true } model ||
+      await model.InspectionImageAsync() is not { } photo ||
+      !IsLoaded || !ReferenceEquals(activeDashboard, model) || !model.IsCurrentInspectionPhoto(photo) ||
+      ActivatePanel(inspectionPhotoWindow)) return;
   var window = new InspectionPhotoWindow(photo, model) { Owner = Window.GetWindow(this) };
-  void ClosePhoto(object _, RoutedEventArgs __) => window.Close();
-  Unloaded += ClosePhoto;
-  try { window.ShowDialog(); }
-  finally { Unloaded -= ClosePhoto; }
+  inspectionPhotoWindow = window;
+  window.Closed += (_, _) => inspectionPhotoWindow = null;
+  window.ShowDialog();
  }
 
  private async void DeleteImage_Click(object sender, RoutedEventArgs e)
@@ -61,10 +118,14 @@ public partial class DashboardView:UserControl
    await model.DeleteImageAsync(target);
  }
  private async void Accept_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.AcceptAsync();}
- private async void Cancel_Click(object s,RoutedEventArgs e){if(Model is {} m && MessageBox.Show(Window.GetWindow(this),"선택 주문을 취소하고 재고를 복구할까요?","주문 취소",MessageBoxButton.YesNo)==MessageBoxResult.Yes)await m.CancelAsync();}
- private async void Start_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.PlantActionAsync("START");}
- private async void Pause_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.PlantActionAsync("PAUSE");}
- private async void Resume_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.PlantActionAsync("RESUME");}
+ private async void Cancel_Click(object sender, RoutedEventArgs e)
+ {
+  if (Model is not { CanCancel: true, SelectedOrder: { } order } model) return;
+  var prompt = $"이 주문을 취소하고 재고를 복구할까요?\n\n{order.Company}\n주문 ID {order.OrderId}";
+  if (MessageBox.Show(Window.GetWindow(this), prompt, "주문 취소", MessageBoxButton.YesNo,
+      MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes && ReferenceEquals(activeDashboard, model))
+   await model.CancelAsync(order.OrderId);
+ }
  private async void ReadQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("READ_QR");}
  private async void SaveQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("SAVE_BINDING");}
  private async void More_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.LoadMoreAsync();}
