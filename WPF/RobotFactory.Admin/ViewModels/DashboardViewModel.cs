@@ -22,6 +22,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public SettlementViewModel Settlement {get;}
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
     private readonly Dictionary<string,string?> frameStamps=[];
+    private byte[]? inspectionFrameBytes;
     private readonly Stopwatch frameClock=Stopwatch.StartNew();
     private int qrFrameCount;
     private double qrDisplayFps;
@@ -287,6 +288,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         ClearReturnSession();Settlement.Clear();
         pollingGeneration++;timer.Stop();polling?.Cancel();polling?.Dispose();polling=null;connected=plantFresh=false;completedConveyorCycle=null;
         pendingQr=retryAfterNotFound=null;qrActionStatus=null;
+        inspectionFrameBytes=null;
         frameStamps.Clear();qrFrameCount=0;qrDisplayFps=0;frameClock.Restart();Notify(nameof(QrCameraTitle));NotifyAll();
     }
     public void ClearSession()
@@ -487,7 +489,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                     var frame=await api.LiveFrameAsync(server,AdminToken,camera,cancellation,reportUnavailable:true);
                     cancellation.ThrowIfCancellationRequested();
                     if(frame is null)return (null,null,false,"카메라 연결 대기");
-                    var changed=frame.CapturedAt is null || !frameStamps.TryGetValue(camera,out var old) || old!=frame.CapturedAt;
+                    // Adding or removing the CAM3 inspection boxes can change the JPEG without a new capture.
+                    var changed=frame.CapturedAt is null || !frameStamps.TryGetValue(camera,out var old) || old!=frame.CapturedAt
+                        || (camera=="cam3" && !frame.Bytes.AsSpan().SequenceEqual(inspectionFrameBytes));
                     var image=changed ? await Task.Run(()=>Decode(frame.Bytes),cancellation) : null;
                     return (frame,image,changed,"");
                 }
@@ -518,12 +522,14 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                 {
                     setImg(item.Image);
                     if(index==0)qrFrameCount++;
+                    if(index==1)inspectionFrameBytes=item.Frame!.Bytes;
                     Notify(propName);
                     frameStamps[cameras[index]]=item.Frame!.CapturedAt ?? "";
                 }
                 else if(item.Frame is null)
                 {
                     frameStamps.Remove(cameras[index]);
+                    if(index==1)inspectionFrameBytes=null;
                     if(getImg() is not null){setImg(null);Notify(propName);}
                 }
             }

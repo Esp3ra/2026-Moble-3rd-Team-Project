@@ -203,7 +203,7 @@ class CSharpInspector:
                                   "confidence": None if confidence is None else round(float(confidence), 4)}
         return observations
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None):
         expected = [spec[key] for key in SPEC_KEYS]
         if any(code not in SLOT_CODES[slot] for slot, code in zip(SLOTS, expected)):
             raise InspectorError("주문 부품 코드를 확인하세요.")
@@ -215,6 +215,8 @@ class CSharpInspector:
         if not self.lock.acquire(timeout=1):
             raise InspectorError("다른 C# 검사가 실행 중입니다.")
         try:
+            if preview is not None:
+                preview(frame, regions)
             data = self._run(frame, regions, expected)
         finally:
             self.lock.release()

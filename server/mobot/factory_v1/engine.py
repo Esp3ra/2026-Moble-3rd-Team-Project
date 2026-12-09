@@ -638,6 +638,8 @@ class Engine:
             payload['generation']=payload.get('generation',0)+1
             payload.pop('controller',None);payload.pop('after_frame',None)
             db.execute('UPDATE V1_VISION_JOBS SET payload=? WHERE job_id=?',(dump(payload),job['job_id']))
+        # PAUSE can be accepted and RESUME completed without a vision tick in between.
+        self.vision.invalidate_inspection_preview()
 
     def run_vision_jobs(self):
         with transaction() as db:
@@ -693,8 +695,9 @@ class Engine:
             else:
                 # The C# engine finishes on a worker thread; later ticks collect the same job's result.
                 attempt=(job['job_id'],payload.get('generation',0),payload.get('after_frame'))
-                data=self.vision.run_inspection(attempt,lambda:self.vision.inspect_product(
-                    cycle['cycle_id'],payload['inspection_id'],json.loads(order['spec']),cycle['pallet_id'],sample))
+                data=self.vision.run_inspection(attempt,lambda preview:self.vision.inspect_product(
+                    cycle['cycle_id'],payload['inspection_id'],json.loads(order['spec']),cycle['pallet_id'],sample,
+                    publish_preview=preview))
                 if data is INSPECTION_PENDING:return
                 kind='INSPECTION_CAPTURED' if data is not None else 'INSPECTION_UNAVAILABLE'
                 data=data or dict(inspection_id=payload['inspection_id'],reason='NO_FRAME')

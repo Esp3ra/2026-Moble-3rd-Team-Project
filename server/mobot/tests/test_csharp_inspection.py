@@ -203,6 +203,19 @@ class InspectorTests(unittest.TestCase):
         with self.assertRaises(InspectorError):
             self.inspect(inspector)
 
+    def test_preview_uses_the_same_regions_and_frame_as_the_csharp_job(self):
+        runner = FakeRunner()
+        inspector = self.make(runner)
+        preview = Mock()
+        result = inspector.inspect_product(
+            cycle_id=str(uuid4()), inspection_id=str(uuid4()), frame=self.frame,
+            frame_id="cam1-frame", captured_at=now(), qr_read="PALLET-01", spec=SPEC, preview=preview,
+        )
+        self.assertIs(preview.call_args.args[0], self.frame)
+        self.assertEqual(preview.call_args.args[1], runner.calls[0]["regions"])
+        self.assertEqual(result["left"]["observed_id"], "L3")
+        contracts.vision(result)
+
     def test_concurrent_runs_are_refused(self):
         runner = FakeRunner()
         inspector = self.make(runner)
@@ -247,7 +260,7 @@ class InspectorTests(unittest.TestCase):
             self.assertEqual(vision.auto_inspector, "python")
             self.assertIsNone(vision.inspection_worker)
             load.assert_called_once()
-            self.assertEqual(vision.run_inspection("job", lambda: "inline"), "inline")
+            self.assertEqual(vision.run_inspection("job", lambda preview: "inline"), "inline")
 
 
 class BackgroundTaskTests(unittest.TestCase):
@@ -261,19 +274,42 @@ class BackgroundTaskTests(unittest.TestCase):
 
     def test_result_belongs_to_one_job_and_is_collected_once(self):
         vision = self.make()
-        self.assertIs(vision.run_inspection("job-1", lambda: {"value": 1}), INSPECTION_PENDING)
+        self.assertIs(vision.run_inspection("job-1", lambda preview: {"value": 1}), INSPECTION_PENDING)
         deadline = time.monotonic() + 5
-        while (result := vision.run_inspection("job-1", lambda: {"value": 2})) is INSPECTION_PENDING:
+        while (result := vision.run_inspection("job-1", lambda preview: {"value": 2})) is INSPECTION_PENDING:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.assertEqual(result, {"value": 1})
         # A different job never receives the earlier job's observation.
-        self.assertIs(vision.run_inspection("job-2", lambda: {"value": 3}), INSPECTION_PENDING)
+        self.assertIs(vision.run_inspection("job-2", lambda preview: {"value": 3}), INSPECTION_PENDING)
+
+    def test_discard_removes_boxes_and_an_old_worker_cannot_restore_them(self):
+        vision = self.make()
+        before, release = Event(), Event()
+        ready = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        def work(preview):
+            preview(ready, REGIONS, None, "preview")
+            before.set()
+            release.wait(3)
+            preview(ready, REGIONS, None, "stale")
+
+        self.assertIs(vision.run_inspection("old-job", work), INSPECTION_PENDING)
+        future = vision.inspection_task[1]
+        try:
+            self.assertTrue(before.wait(3))
+            self.assertEqual(vision.jpeg("cam3")[1], "preview")
+            vision.discard_inspection()
+            self.assertNotEqual(vision.jpeg("cam3")[1], "preview")
+        finally:
+            release.set()
+        future.result(timeout=3)
+        self.assertNotEqual(vision.jpeg("cam3")[1], "stale")
 
     def test_discarded_result_releases_its_archived_frame(self):
         vision = self.make()
         vision.images["img"] = b"jpeg"
-        vision.run_inspection("job-1", lambda: {"image_ref": "img"})
+        vision.run_inspection("job-1", lambda preview: {"image_ref": "img"})
         time.sleep(0.2)
         vision.discard_inspection()
         time.sleep(0.1)
@@ -458,18 +494,25 @@ class GatedInspector:
     def __init__(self):
         self.calls = []
         self.hold = True
+        self.retry_preview_when_released = False
 
     def accepts_frame(self, frame):
         return frame is not None
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None):
         call = SimpleNamespace(frame_id=frame_id, inspection_id=inspection_id, started=Event(), release=Event(),
-                               finished=Event(), image_ref=uuid4().hex)
+                               preview_retried=Event(), finish=Event(), finished=Event(), image_ref=uuid4().hex)
         if not self.hold:
             call.release.set()
         self.calls.append(call)
+        if preview is not None:
+            preview(frame, REGIONS)
         call.started.set()
         call.release.wait()
+        if preview is not None and self.retry_preview_when_released:
+            preview(frame, REGIONS)
+            call.preview_retried.set()
+            call.finish.wait()
         observations = {slot: seen(spec[key]) for slot, key in
                         zip(("head", "left", "right"), ("target_head_id", "target_arm_l_id", "target_arm_r_id"))}
         call.finished.set()
@@ -533,7 +576,8 @@ class PauseResumeInspectionTests(unittest.TestCase):
 
     def frame(self, frame_id):
         self.clock.value += 0.1
-        self.engine.vision.frames["cam1"] = (self.clock.value, np.zeros((1080, 1920, 3), dtype=np.uint8), frame_id, now())
+        sample = (self.clock.value, np.zeros((1080, 1920, 3), dtype=np.uint8), frame_id, now())
+        self.engine.vision.frames["cam1"] = self.engine.vision.frames["cam3"] = sample
 
     def action(self, name):
         response = self.client.post("/api/v1/plant/actions", json={"request_id": uid(), "action": name}, headers=self.auth)
@@ -626,6 +670,44 @@ class PauseResumeInspectionTests(unittest.TestCase):
         self.tick(5)
         self.assert_no_verdict_or_transfer()
         self.assertIn(before.image_ref, self.released)
+        self.finish_after_resume(inspection_id, before)
+
+    def test_pause_and_resume_clear_cam3_boxes_before_the_next_vision_tick(self):
+        vision = self.engine.vision
+        vision.config["camera_indices"] = {"cam1": 0, "cam3": 0}
+        self.inspector.retry_preview_when_released = True
+        inspection_id, before = self.start_inspection_before_pause()
+        self.addCleanup(before.finish.set)
+
+        def jpeg(camera):
+            response = self.client.get(f"/api/v1/cameras/{camera}/frame", headers=self.auth)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content_type, "image/jpeg")
+            return response.data, response.headers["X-Captured-At"]
+
+        raw, captured = jpeg("CAM1")
+        shown, shown_at = jpeg("CAM3")
+        self.assertNotEqual(shown, raw)
+        self.assertEqual(shown_at, captured)
+
+        # Neither PAUSE nor RESUME gets help from the background vision tick.
+        with patch.object(self.engine, "run_vision_jobs"):
+            self.action("PAUSE")
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "CAM3 kept an overlay after PAUSE was accepted")
+            self.tick_until_state("PAUSED")
+            self.action("RESUME")
+            self.tick_until_state("RUNNING")
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "CAM3 kept an overlay before a new frame arrived")
+            before.release.set()
+            self.assertTrue(before.preview_retried.wait(3))
+            # The old worker remains blocked here, so its finally block cannot conceal stale publication.
+            self.assertTrue(jpeg("CAM3") == (raw, captured), "The previous worker republished an invalidated overlay")
+            before.finish.set()
+            self.assertTrue(before.finished.wait(3))
+
+        self.inspector.retry_preview_when_released = False
+        self.tick()  # establish a new capture baseline before the next CAM1 frame
+        self.assert_no_verdict_or_transfer()
         self.finish_after_resume(inspection_id, before)
 
     def test_fast_pause_and_resume_without_a_vision_tick_cannot_reuse_earlier_work(self):
