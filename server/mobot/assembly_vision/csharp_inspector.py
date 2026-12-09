@@ -1,8 +1,11 @@
-"""Runs the Windows C# YOLO inspector on a CAM1 frame that the server already owns.
+"""Runs the Windows C# YOLO inspector on CAM1 frames that the server already owns.
 
-The inspector never opens a camera. One server-pinned frame is written to a private
-temporary folder, RobotCamera.exe evaluates it against the taught head/left/right regions,
-and the JSON result is converted into the existing VisionInspection contract.
+The inspector never opens a camera. The server collects up to three distinct CAM1 frames of the
+same stop, writes them to a private temporary folder, and RobotCamera.exe evaluates them against
+the taught head/left/right regions. The first frame represents the inspection (frame_id,
+captured_at, archived photo, QR). A part is MISSING only when three distinct frames show no
+detection in its slot, the slot shows almost no part colour, and nearly all of the slot matches the
+body-only empty reference photo (empty.jpg); fewer frames, occlusion or doubtful detections stay UNKNOWN.
 """
 from hashlib import sha256
 import json
@@ -23,6 +26,12 @@ SLOT_CODES = {"head": ("H1", "H2"), "left": ("L1", "L2", "L3"), "right": ("R1", 
 ALL_CODES = frozenset(code for codes in SLOT_CODES.values() for code in codes)
 ROTATIONS = (0, 90, 180, 270)
 PROFILE_NAME = "yolo-regions.json"
+EMPTY_NAME = "empty.jpg"
+REQUIRED_FRAMES = 3
+# Same limits as InspectionEngine.cs. Field test 2026-12-09: empty slots 0-8% changed cells and
+# <=0.2% coloured pixels; attached parts 29-58% changed cells and 24-39% coloured pixels.
+CHANGED_CELLS_LIMIT = 0.15
+COLORED_LIMIT = 0.01
 DEFAULT_TIMEOUT_SECONDS = 15.0
 BELOW_NORMAL_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -103,9 +112,12 @@ class CSharpInspector:
         default = Path(server_root) / "assembly_vision/windows_inspector/bin/Release/net48/win-x64/RobotCamera.exe"
         executable = Path(options.get("executable") or default)
         timeout = options.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
-        return cls(executable, Path(folder) / PROFILE_NAME, settings.get("inspection_rotation", 0), timeout)
+        empty = Path(options.get("empty_image") or Path(folder) / EMPTY_NAME)
+        return cls(executable, Path(folder) / PROFILE_NAME, settings.get("inspection_rotation", 0), timeout,
+                   empty_path=empty)
 
-    def __init__(self, executable, profile_path, rotation=0, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, runner=subprocess.run):
+    def __init__(self, executable, profile_path, rotation=0, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, runner=subprocess.run,
+                 empty_path=None):
         if type(rotation) is not int or rotation not in ROTATIONS:
             raise ValueError("검사 영상의 시계 방향 회전은 0, 90, 180, 270으로 지정하세요.")
         if not _number(timeout_seconds) or not 1 <= timeout_seconds <= 60:
@@ -117,6 +129,8 @@ class CSharpInspector:
         self.lock = Lock()
         self._model_version = None
         self._profile = None
+        self.empty_path = Path(empty_path) if empty_path is not None else None
+        self._empty = None
 
     def files_ready(self):
         return all(path.is_file() for path in (self.executable, self.model, self.classes))
@@ -128,6 +142,29 @@ class CSharpInspector:
         if self._profile is None or self._profile[0] != key:
             self._profile = (key, load_profile(self.profile_path))
         return self._profile[1]
+
+    def empty_reference(self, size):
+        """Returns the body-only reference as PNG bytes when it matches the CAM1 frame size, else None.
+
+        EXIF orientation is ignored: the photo must be a raw CAM1 frame taken at the same pose.
+        """
+        if self.empty_path is None:
+            return None
+        try:
+            stat = self.empty_path.stat()
+        except OSError:
+            return None
+        key = (stat.st_mtime_ns, stat.st_size)
+        if self._empty is None or self._empty[0] != key:
+            image = cv2.imdecode(np.frombuffer(self.empty_path.read_bytes(), np.uint8),
+                                 cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+            encoded = None
+            if image is not None:
+                ok, data = cv2.imencode(".png", image)
+                encoded = ((image.shape[1], image.shape[0]), data.tobytes()) if ok else None
+            self._empty = (key, encoded)
+        encoded = self._empty[1]
+        return encoded[1] if encoded is not None and encoded[0] == tuple(size) else None
 
     def accepts_frame(self, frame):
         if not self.files_ready() or frame is None or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
@@ -144,17 +181,25 @@ class CSharpInspector:
             self._model_version = "onnx-sha256:" + _file_digest(self.model)[:32]
         return self._model_version
 
-    def _run(self, frame, regions, expected):
+    def _run(self, frames, regions, expected, empty=None):
         with TemporaryDirectory(prefix="mobot-cam1-inspect-") as folder:
             root = Path(folder)
-            photo, profile = root / "frame.png", root / "regions.json"
-            ok, encoded = cv2.imencode(".png", frame)
-            if not ok:
-                raise InspectorError("검사 프레임을 저장하지 못했습니다.")
-            photo.write_bytes(encoded.tobytes())
+            profile = root / "regions.json"
+            photos = []
+            for index, frame in enumerate(frames):
+                ok, encoded = cv2.imencode(".png", frame)
+                if not ok:
+                    raise InspectorError("검사 프레임을 저장하지 못했습니다.")
+                photo = root / f"frame{index + 1}.png"
+                photo.write_bytes(encoded.tobytes())
+                photos.append(str(photo))
             profile.write_text(json.dumps(regions), encoding="ascii")
-            arguments = [str(self.executable), "--inspect-images", str(profile), *expected, str(photo),
+            arguments = [str(self.executable), "--inspect-images", str(profile), *expected, *photos,
                          "--rotate", str(self.rotation)]
+            if empty is not None:
+                reference = root / "empty.png"
+                reference.write_bytes(empty)
+                arguments += ["--empty", str(reference)]
             try:
                 result = self.runner(arguments, cwd=str(self.executable.parent), capture_output=True,
                                      timeout=self.timeout, check=False,
@@ -171,16 +216,19 @@ class CSharpInspector:
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise InspectorError("C# 검사기 출력이 JSON이 아닙니다.") from error
 
-    def _observations(self, data, expected, frame):
+    def _observations(self, data, expected, frame, frame_count=1, empty_used=False):
         if not isinstance(data, dict):
             raise InspectorError("C# 검사 결과 형식이 다릅니다.")
-        if data.get("frame_count") != 1 or data.get("expected") != dict(zip(SLOTS, expected)):
+        if data.get("frame_count") != frame_count or data.get("expected") != dict(zip(SLOTS, expected)):
             raise InspectorError("다른 프레임 또는 주문의 C# 검사 결과입니다.")
         if data.get("frame_size") != [frame.shape[1], frame.shape[0]] or data.get("rotation") != self.rotation:
             raise InspectorError("C# 검사 프레임 크기·회전이 서버 프레임과 다릅니다.")
         rows = data.get("observations")
         if not isinstance(rows, dict) or set(rows) != set(SLOTS):
             raise InspectorError("머리·왼팔·오른팔 관측이 모두 필요합니다.")
+        evidence = data.get("empty_evidence")
+        if empty_used and (not isinstance(evidence, dict) or set(evidence) != set(SLOTS)):
+            raise InspectorError("빈 슬롯 기준 비교 결과가 없습니다.")
         observations = {}
         for slot in SLOTS:
             row = rows[slot]
@@ -195,15 +243,26 @@ class CSharpInspector:
                 if code is not None or confidence is not None:
                     raise InspectorError("미확정 관측에는 라벨을 넣을 수 없습니다.")
             elif kind == "MISSING":
-                # A single frame cannot satisfy the three-frame empty-region evidence.
-                raise InspectorError("한 프레임에서는 부품 누락을 확정할 수 없습니다.")
+                # MISSING is accepted only with three distinct frames that all match the empty-slot photo.
+                proof = evidence.get(slot) if empty_used else None
+                if (frame_count < REQUIRED_FRAMES or data.get("distinct_frames") != frame_count
+                        or not isinstance(proof, dict) or proof.get("usable") is not True
+                        or proof.get("matched") is not True
+                        or not _number(proof.get("max_changed_cells")) or not _number(proof.get("max_colored"))
+                        or not 0 <= proof["max_changed_cells"] <= CHANGED_CELLS_LIMIT
+                        or not 0 <= proof["max_colored"] < COLORED_LIMIT):
+                    raise InspectorError("빈 슬롯 기준 비교 없이 부품 누락을 확정할 수 없습니다.")
+                if code is not None or confidence is not None:
+                    raise InspectorError("누락 관측에는 라벨을 넣을 수 없습니다.")
             else:
                 raise InspectorError("관측 분류가 잘못됐습니다.")
             observations[slot] = {"observation": kind, "observed_id": code,
                                   "confidence": None if confidence is None else round(float(confidence), 4)}
         return observations
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None,
+                        extra_frames=()):
+        """`frame` represents the inspection; `extra_frames` are later CAM1 frames of the same stop."""
         expected = [spec[key] for key in SPEC_KEYS]
         if any(code not in SLOT_CODES[slot] for slot, code in zip(SLOTS, expected)):
             raise InspectorError("주문 부품 코드를 확인하세요.")
@@ -212,17 +271,28 @@ class CSharpInspector:
         regions, size, calibration_id = self.profile()
         if frame is None or (size is not None and size != (frame.shape[1], frame.shape[0])):
             raise InspectorError("CAM1 해상도가 검사 영역 기준과 다릅니다. 영역을 다시 지정하세요.")
+        frames, seen = [], set()
+        for candidate in (frame, *extra_frames):
+            if candidate is None or candidate.shape != frame.shape or candidate.dtype != frame.dtype:
+                continue
+            digest = sha256(np.ascontiguousarray(candidate).tobytes()).digest()
+            if digest not in seen:
+                seen.add(digest)
+                frames.append(candidate)
+            if len(frames) == REQUIRED_FRAMES:
+                break
+        empty = self.empty_reference((frame.shape[1], frame.shape[0])) if len(frames) == REQUIRED_FRAMES else None
         if not self.lock.acquire(timeout=1):
             raise InspectorError("다른 C# 검사가 실행 중입니다.")
         try:
             if preview is not None:
                 preview(frame, regions)
-            data = self._run(frame, regions, expected)
+            data = self._run(frames, regions, expected, empty)
         finally:
             self.lock.release()
         return {
             "cycle_id": cycle_id, "inspection_id": inspection_id, "frame_id": frame_id,
             "captured_at": captured_at, "image_ref": uuid4().hex, "qr_read": qr_read,
             "model_version": self.model_version, "calibration_id": calibration_id,
-            **self._observations(data, expected, frame),
+            **self._observations(data, expected, frame, len(frames), empty is not None),
         }

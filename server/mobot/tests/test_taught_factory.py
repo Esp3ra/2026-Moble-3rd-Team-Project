@@ -513,5 +513,54 @@ class TaughtFactoryTests(unittest.TestCase):
             results=db.execute("SELECT json_extract(body,'$.verdict') FROM V1_INSPECTIONS ORDER BY attempt_number").fetchall()
             self.assertEqual([row[0] for row in results],['PART_MISSING','PART_MISSING'])
 
+    def use_csharp_inspector(self,observations):
+        """Simulated cycle, but the verdict comes from CSharpInspector's multi-frame/empty-photo checks."""
+        import tempfile
+        from pathlib import Path
+        from assembly_vision.csharp_inspector import CSharpInspector
+        from tests.test_csharp_inspection import FakeRunner,distinct_frames,install_inspector_files,write_empty,write_profile
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        folder=Path(temp.name)
+        exe=install_inspector_files(folder);write_profile(folder);write_empty(folder)
+        self.csharp_runner=FakeRunner(observations)
+        inspector=CSharpInspector(exe,folder/'yolo-regions.json',90,15,runner=self.csharp_runner,empty_path=folder/'empty.jpg')
+        frames=distinct_frames()
+        def inspect(data):
+            result=inspector.inspect_product(cycle_id=data['cycle_id'],inspection_id=data['inspection_id'],frame=frames[0],
+                frame_id=data['frame_id'],captured_at=data['captured_at'],qr_read=data['qr_read'],spec=SPEC,
+                extra_frames=frames[1:])
+            data.update({key:result[key] for key in ('model_version','calibration_id','head','left','right')})
+        self.engine.vision.inspection_override=inspect
+
+    def test_csharp_missing_part_triggers_one_rework_and_pickup_after_saved_pass(self):
+        self.allow_left_rework()
+        def observations(call):
+            left=dict(observation='MISSING',observed_id=None,confidence=None) if call==1 else \
+                dict(observation='SEEN',observed_id='L2',confidence=0.9)
+            return {'head':dict(observation='SEEN',observed_id='H2',confidence=0.9),'left':left,
+                    'right':dict(observation='SEEN',observed_id='R3',confidence=0.9)}
+        self.use_csharp_inspector(observations)
+        self.prepare();self.start();self.tick(90)
+        self.assertTrue(all(call['photos']==3 and call['empty'] for call in self.csharp_runner.calls))
+        with closing(connect(self.path)) as db:
+            results=db.execute("SELECT attempt_number,json_extract(body,'$.verdict') FROM V1_INSPECTIONS ORDER BY attempt_number").fetchall()
+            self.assertEqual([tuple(row) for row in results],[(1,'PART_MISSING'),(2,'PASS')])
+            rework=db.execute("SELECT * FROM V1_COMMANDS WHERE action='REWORK_PART'").fetchall()
+            self.assertEqual(len(rework),1)
+            self.assertEqual(json.loads(rework[0]['params'])['slot'],'LEFT')
+            order=[row[0] for row in db.execute(
+                "SELECT action FROM V1_COMMANDS WHERE action IN ('ASSEMBLE','REWORK_PART','MOVE_TO_PICKUP') ORDER BY rowid")]
+            self.assertEqual(order,['ASSEMBLE','REWORK_PART','MOVE_TO_PICKUP'])
+
+    def test_csharp_uncertain_slot_never_starts_rework(self):
+        self.allow_left_rework()
+        self.use_csharp_inspector({'head':dict(observation='SEEN',observed_id='H2',confidence=0.9),
+                                   'left':dict(observation='UNKNOWN',observed_id=None,confidence=None),
+                                   'right':dict(observation='SEEN',observed_id='R3',confidence=0.9)})
+        self.prepare();self.start();self.tick(60)
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT json_extract(body,'$.verdict') FROM V1_INSPECTIONS").fetchone()[0],'INDETERMINATE')
+            self.assertFalse(db.execute("SELECT 1 FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone())
+
 
 if __name__=='__main__':unittest.main()

@@ -8,6 +8,7 @@ from .common import *
 from .qr_roi import QrRoi
 
 INSPECTION_PENDING=object()
+INSPECTION_FRAMES=3
 SERVER_ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -162,6 +163,33 @@ class PcVision:
                 return frame[1].copy(),frame[2],frame[3]
         return None
 
+    def collect_frames(self,camera,first_frame_id,count):
+        """Waits for count later, distinct frames of camera while the product stays stopped at IR1.
+
+        Runs on the C# worker thread only. Returns fewer frames on timeout; the inspector then keeps
+        empty slots UNKNOWN instead of confirming a missing part.
+        """
+        interval_ms=self.config.get('inspection_frame_interval_ms',150)
+        timeout=self.config.get('inspection_frame_timeout_seconds',3)
+        require(type(interval_ms) in (int,float) and 0<=interval_ms<=1000,
+                'inspection_frame_interval_ms는 0~1000 사이 숫자여야 합니다.',422,'UNSUPPORTED_VERSION')
+        require(type(timeout) in (int,float) and 0<=timeout<=10,
+                'inspection_frame_timeout_seconds는 0~10 사이 숫자여야 합니다.',422,'UNSUPPORTED_VERSION')
+        interval=interval_ms/1000
+        # perf_counter bounds the wait; frame freshness still uses the camera's monotonic stamps.
+        started=last=time.perf_counter()
+        deadline=started+timeout
+        seen={first_frame_id};frames=[]
+        while len(frames)<count and time.perf_counter()<deadline and not self.closed.is_set():
+            with self.lock:
+                value=self.frames.get(camera)
+                fresh=bool(value and value[2] not in seen and time.monotonic()-value[0]<2)
+                if fresh and time.perf_counter()>=last+interval:
+                    seen.add(value[2]);frames.append(value[1].copy());last=time.perf_counter()
+                    continue
+            time.sleep(.03)
+        return frames
+
     def locate_assembly(self,cycle,specification,sample=None):
         frame,frame_id,captured=sample if sample is not None else self.frame_data('cam2')
         require(frame is not None,'CAM2 촬영 대기',503,'DEVICE_UNAVAILABLE')
@@ -207,6 +235,9 @@ class PcVision:
                     def preview(image,regions,rotation=None):
                         publish_preview(image,regions,rotation,captured)
                     extra['preview']=preview
+                if self.inspection_engine=='CSHARP' and self.inspection_worker is not None:
+                    # Three distinct CAM1 frames of the same IR1 stop; the first one stays the inspection record.
+                    extra['extra_frames']=self.collect_frames(camera,frame_id,INSPECTION_FRAMES-1)
                 data=self.auto_inspector.inspect_product(cycle_id=cycle,inspection_id=inspection,frame=frame,
                     frame_id=frame_id,captured_at=captured,qr_read=qr['pallet_id'],**extra)
             else:
