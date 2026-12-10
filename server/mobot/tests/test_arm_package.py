@@ -22,7 +22,7 @@ class PackageTests(unittest.TestCase):
                 self.assertIn('factory_v1/assembly_parts.py', names)
                 self.assertIn('docs/ARM_TEACH_INTEGRATION.md', names)
                 self.assertIn('devices/mycobot_pi/simple_move.py', names)
-                for module in ('teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py', 'taught_catalog.py', 'taught_rework_catalog.py'):
+                for module in ('teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py', 'taught_catalog.py', 'taught_rework_catalog.py', 'query_transport.py'):
                     self.assertIn('devices/mycobot_pi/'+module, names)
                 self.assertFalse(any(n.endswith(('.sqlite3', '.pem', 'config.json', '.pyc')) for n in names))
                 archive.extractall(root/'bundle')

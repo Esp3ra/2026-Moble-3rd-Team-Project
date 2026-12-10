@@ -256,12 +256,17 @@ def connect(port):
     import fcntl
     import termios
     from pymycobot.mycobot280 import MyCobot280
+    try:
+        from .query_transport import install_query_transport
+    except ImportError:
+        from query_transport import install_query_transport
     occupied = subprocess.run(['fuser', port], capture_output=True, timeout=2)
     if occupied.returncode != 1 or occupied.stderr.strip():
         raise RuntimeError('다른 프로그램이 로봇 포트를 사용 중이거나 소유권 확인에 실패했습니다.')
     sdk = MyCobot280(port, 1000000, timeout=.1)
     try:
         fcntl.ioctl(sdk._serial_port.fileno(), termios.TIOCEXCL)
+        install_query_transport(sdk)
     except BaseException:
         sdk._serial_port.close()
         raise

@@ -23,6 +23,22 @@ def bundle_digest(data):
     return digest({key: value for key, value in data.items() if key != 'route_sha256'})
 
 
+def _require_json_types(data):
+    # JSON canonicalization treats tuples as lists. Do not let a type-changing
+    # in-memory mutation reuse a structural validation with the same digest.
+    pending = [data]
+    while pending:
+        value = pending.pop()
+        kind = type(value)
+        if kind is dict:
+            require(all(type(key) is str for key in value), '프로필 JSON 키 형식 오류')
+            pending.extend(value.values())
+        elif kind is list:
+            pending.extend(value)
+        else:
+            require(kind in (str, int, float, bool, type(None)), '프로필 JSON 값 형식 오류')
+
+
 def sequence_ids(specification):
     """Role mapping only; it does not approve or concatenate individual routes."""
     value = spec(specification)
@@ -45,6 +61,7 @@ class TaughtProfile:
     def __init__(self, data):
         self._data = deepcopy(data)
         self.route_sha256 = bundle_digest(self._data)
+        self._validated_digest = None
 
     @property
     def data(self):
@@ -92,6 +109,16 @@ class TaughtProfile:
             approved, expiry = _time(a['approved_at']), _time(a['valid_until'])
             require(approved <= datetime.now(timezone.utc) < expiry,
                     '승인 시각 또는 유효기간을 확인하세요.', 422, 'STALE_CALIBRATION')
+        # Status polling shares the UART owner's lock. Revalidating every route
+        # here can delay that owner's reads. Cache only successful structure
+        # checks; approval/time checks above still run on every call. Hash the
+        # current snapshot so even private in-memory edits cannot reuse it.
+        current_digest = bundle_digest(p)
+        require(current_digest == self.route_sha256,
+                '운영 경로가 변경되었습니다.', 422, 'STALE_CALIBRATION')
+        _require_json_types(p)
+        if current_digest == self._validated_digest:
+            return self
         require(p['frame'] == FRAME and all(type(x) is int for x in p['frame'].values()), 'BASE/FLANGE 프레임 오류')
         require(p['part_order'] == ORDER, '몸통 → 머리 → 왼팔 → 오른팔 순서가 필요합니다.')
         require(type(p['cycle_timeout_seconds']) in (int, float) and 1 <= p['cycle_timeout_seconds'] <= 1800,
@@ -138,6 +165,7 @@ class TaughtProfile:
             require(route is not None and (route['part'],route['side'])==metadata,
                     '재작업 경로의 부품과 방향이 주문의 누락 부위와 다릅니다.')
             self._checked_steps(program, route, entry['sequence_id'])
+        self._validated_digest = current_digest
         return self
 
     def resolve_order(self, specification):
