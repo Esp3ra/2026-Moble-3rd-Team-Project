@@ -465,22 +465,59 @@ class Engine:
         command_id=self.queue(db,'ARM',cycle['cycle_id'],contracts.REWORK_ACTION,params)
         history(db,self.cycle(db),'REWORK_REQUESTED',f'{slot} 부위 {code} 한 개 장착 요청',command_id,inspection['inspection_id'])
 
-    def rework_at_ir1(self,db,cycle,params):
+    def rework_motion_origin(self,db,device,cycle_id,boot_id,status,action,candidate_id=None):
+        # Public last_completed_command_id includes controls. Walk the journal
+        # back to the latest physical command without hiding any later motion,
+        # unknown result, or control that this server has not acknowledged.
+        tail=[]
+        for command in db.execute('SELECT * FROM V1_COMMANDS WHERE device_id=? '
+                                  'AND command_id!=? ORDER BY rowid DESC',(device,candidate_id or '')):
+            tail.append(command)
+            if command['action'] not in ('PAUSE','RESUME'):break
+        if not tail or tail[0]['command_id']!=status['last_completed_command_id']:return None
+        origin=tail[-1]
+        if origin['action']!=action:return None
+        pause=None
+        for command in reversed(tail):
+            if (command['cycle_id']!=cycle_id or command['expected_boot_id']!=boot_id
+                    or command['state']!='COMPLETED' or not command['result_event_id']):return None
+            event=db.execute("SELECT body FROM V1_EVENTS WHERE event_id=? AND device_id=? AND boot_id=? "
+                             "AND processed=1 AND disposition='RECORDED'",
+                             (command['result_event_id'],device,boot_id)).fetchone()
+            if not event:return None
+            event=json.loads(event['body'])
+            expected={'PAUSE':'DEVICE_PAUSED','RESUME':'DEVICE_RESUMED',
+                      'ASSEMBLE':contracts.TAUGHT_COMPLETED,'MOVE_TO_ASSEMBLY':'ASSEMBLY_STATION_STOPPED'}[command['action']]
+            if (event['kind']!=expected or event['command_id']!=command['command_id']
+                    or event['cycle_id']!=cycle_id):return None
+            if command['action']=='PAUSE':
+                if pause is not None:return None
+                pause=command['command_id']
+            elif command['action']=='RESUME':
+                if pause is None or json.loads(command['params']).get('pause_command_id')!=pause:return None
+                pause=None
+        return origin if pause is None else None
+
+    def rework_at_ir1(self,db,cycle,params,candidate_id=None):
         if not cycle or cycle['inspection_id']!=params['previous_inspection_id']:return False
+        if candidate_id is not None:
+            candidate=db.execute('SELECT * FROM V1_COMMANDS WHERE command_id=?',(candidate_id,)).fetchone()
+            if (not candidate or candidate['device_id']!='ARM' or candidate['action']!=contracts.REWORK_ACTION
+                    or candidate['cycle_id']!=cycle['cycle_id'] or candidate['state']!='ACCEPTED'
+                    or candidate['result_event_id'] is not None or json.loads(candidate['params'])!=params):return False
         for device,action in (('LINE','MOVE_TO_ASSEMBLY'),('ARM','ASSEMBLE')):
             row=db.execute('SELECT boot_id,status FROM V1_DEVICES WHERE device_id=?',(device,)).fetchone()
             if not row:return False
             status=json.loads(row['status'])
-            if not status['online'] or status['state']!='IDLE' or status['mode']!='AUTO' or status['active_command_id']:
+            if (not status['online'] or status['state']!='IDLE' or status['mode']!='AUTO' or status['active_command_id']
+                    or status['cycle_id'] not in (None,cycle['cycle_id'])):
                 return False
-            last=status['last_completed_command_id']
-            if device=='ARM' and (last!=params['assembly_command_id']
-                                  or contracts.REWORK_CAPABILITY not in status.get('capabilities',[])):
-                return False
-            if not db.execute("SELECT 1 FROM V1_COMMANDS WHERE command_id=? AND cycle_id=? AND device_id=? "
-                              "AND action=? AND state='COMPLETED' AND expected_boot_id=? AND result_event_id IS NOT NULL",
-                              (last,cycle['cycle_id'],device,action,row['boot_id'])).fetchone():
-                return False
+            if status['boot_id']!=row['boot_id']:return False
+            if device=='ARM' and candidate_id is not None and candidate['expected_boot_id']!=row['boot_id']:return False
+            origin=self.rework_motion_origin(db,device,cycle['cycle_id'],row['boot_id'],status,action,candidate_id)
+            if origin is None:return False
+            if device=='ARM' and (origin['command_id']!=params['assembly_command_id']
+                                  or contracts.REWORK_CAPABILITY not in status.get('capabilities',[])):return False
         return True
 
     def reserve_rework_part(self,db,command):
@@ -490,7 +527,7 @@ class Engine:
                                                   params['assembly_command_id'])
         require(approved==params,'승인한 재작업 주문·부위·경로가 변경됐습니다.',422,'STALE_CALIBRATION','OPERATOR')
         require(cycle and cycle['cycle_id']==command['cycle_id'] and cycle['stage']=='ASSEMBLING'
-                and self.rework_at_ir1(db,cycle,params),'IR1 정차·기존 조립 완료 상태를 다시 확인하세요.',
+                and self.rework_at_ir1(db,cycle,params,command['command_id']),'IR1 정차·기존 조립 완료 상태를 다시 확인하세요.',
                 422,'BAD_TRANSITION','OPERATOR')
         code=params['spec'][contracts.REWORK_SLOTS[params['slot']][1]]
         stock_key=part_stock_key(code)
