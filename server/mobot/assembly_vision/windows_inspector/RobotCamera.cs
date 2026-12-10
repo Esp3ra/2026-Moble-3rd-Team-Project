@@ -460,7 +460,8 @@ static class Program
                     emptyPatches = SlotSignatures(image, regions, out emptyColored);
                     // A slot that already shows a part (detection or part colour) in the body-only photo cannot prove an empty slot.
                     empty = new EmptyReference {
-                        Usable = regions.Select((region, slot) => !hits.Any(hit => CenterInside(hit, region, image.Size)) &&
+                        Usable = regions.Select((region, slot) => emptyPatches[slot] != null &&
+                                                                  !hits.Any(hit => CenterInside(hit, region, image.Size)) &&
                                                                   emptyColored[slot] < InspectionEngine.ColoredLimit).ToArray()
                     };
                 }

@@ -389,6 +389,47 @@ class EmptyReferenceTests(unittest.TestCase):
         write_empty(self.folder)
         self.assertIsNotNone(inspector.empty_reference((1920, 1080)))  # reloaded after the file changed
 
+    def test_colored_pixel_boundary_preserves_full_precision(self):
+        observations = {"head": seen("H2"), "left": MISSING, "right": seen("R1")}
+        runner = FakeRunner(observations, empty_evidence=empty_evidence(["left"], colored=249 / 25000))
+        self.assertEqual(self.inspect(self.make(runner))["left"], MISSING)
+        with self.assertRaises(InspectorError):
+            self.inspect(self.make(FakeRunner(observations,
+                empty_evidence=empty_evidence(["left"], colored=250 / 25000))))
+
+    def test_unreadable_empty_reference_keeps_seen_and_blocks_missing(self):
+        for failure in ("zero-bytes", "invalid-image", "decode-error", "read-error"):
+            with self.subTest(failure=failure):
+                runner = FakeRunner()
+                inspector = self.make(runner)
+                if failure == "zero-bytes":
+                    inspector.empty_path.write_bytes(b"")
+                elif failure == "invalid-image":
+                    inspector.empty_path.write_bytes(b"not an image")
+                original_read = Path.read_bytes
+
+                def read_bytes(path):
+                    if failure == "read-error" and path == inspector.empty_path:
+                        raise PermissionError("reference is temporarily unreadable")
+                    return original_read(path)
+
+                original_decode = cv2.imdecode
+
+                def decode(*args, **kwargs):
+                    if failure == "decode-error":
+                        raise cv2.error("reference decoding failed")
+                    return original_decode(*args, **kwargs)
+
+                with patch.object(Path, "read_bytes", read_bytes), patch.object(cv2, "imdecode", decode):
+                    result = self.inspect(inspector)
+                    self.assertEqual(result["head"]["observation"], "SEEN")
+                    self.assertEqual(result["left"]["observation"], "SEEN")
+                    self.assertFalse(runner.calls[0]["empty"])
+                    runner.observations = {"head": seen("H2"), "left": MISSING, "right": seen("R1")}
+                    with self.assertRaises(InspectorError):
+                        self.inspect(inspector)
+                    self.assertEqual(len(runner.calls), 2)
+
     def test_settings_use_the_assembly_vision_empty_photo(self):
         inspector = CSharpInspector.from_settings(self.folder, dict(csharp_inspector=dict(executable=str(self.exe))),
                                                   self.folder)

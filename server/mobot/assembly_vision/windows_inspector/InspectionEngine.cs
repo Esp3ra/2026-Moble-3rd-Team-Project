@@ -64,10 +64,11 @@ static class InspectionEngine
         }
     }
 
-    static double? MaxOrNull(IEnumerable<double> values, int count, int digits)
+    static double? MaxOrNull(IEnumerable<double> values, int count, int? digits = null)
     {
         var known = values.Where(value => !Double.IsNaN(value)).ToArray();
-        return known.Length == count && known.Length > 0 ? Math.Round(known.Max(), digits) : (double?)null;
+        if (known.Length != count || known.Length == 0) return null;
+        return digits.HasValue ? Math.Round(known.Max(), digits.Value) : known.Max();
     }
 
     public static InspectionResult CaptureFailure(string[] expected, int frameCount)
@@ -166,8 +167,8 @@ static class InspectionEngine
                     usable = empty.Usable[i],
                     matched = observed.observation == "MISSING",
                     max_distance = MaxOrNull(frames.Select(frame => frame.EmptyDistance[i]), frames.Count, 3),
-                    max_changed_cells = MaxOrNull(frames.Select(frame => frame.EmptyChanged[i]), frames.Count, 4),
-                    max_colored = MaxOrNull(frames.Select(frame => frame.Colored[i]), frames.Count, 4),
+                    max_changed_cells = MaxOrNull(frames.Select(frame => frame.EmptyChanged[i]), frames.Count),
+                    max_colored = MaxOrNull(frames.Select(frame => frame.Colored[i]), frames.Count),
                 });
             }
 
@@ -238,11 +239,12 @@ static class SlotPatch
     /// <summary>
     /// Area-averaged 32x32 BGR patch of a 24-bit BGR pixel buffer (stride bytes per row).
     /// Each output cell averages the source pixels whose index falls in [floor(k*n/32), floor((k+1)*n/32)).
+    /// Returns null when the ROI cannot supply a pixel for every cell; YOLO still evaluates that slot.
     /// </summary>
     public static float[] Signature(byte[] bgr, int stride, Rectangle box)
     {
         if (box.Width < PatchCells || box.Height < PatchCells)
-            throw new ArgumentException("검사 영역이 너무 작습니다.");
+            return null;
         var patch = new float[PatchCells * PatchCells * 3];
         for (int cy = 0; cy < PatchCells; cy++)
         {
@@ -271,6 +273,7 @@ static class SlotPatch
     /// <summary>Share of 32x32 cells whose mean BGR difference exceeds the cell threshold.</summary>
     public static double ChangedCells(float[] first, float[] second)
     {
+        if (first == null || second == null) return Double.NaN;
         if (first.Length != second.Length) throw new ArgumentException("패치 크기가 다릅니다.");
         int changed = 0, cells = first.Length / 3;
         for (int cell = 0; cell < cells; cell++)
@@ -305,6 +308,7 @@ static class SlotPatch
 
     public static double Distance(float[] first, float[] second)
     {
+        if (first == null || second == null) return Double.NaN;
         if (first.Length != second.Length) throw new ArgumentException("패치 크기가 다릅니다.");
         double sum = 0;
         for (int i = 0; i < first.Length; i++) sum += Math.Abs(first[i] - second[i]);

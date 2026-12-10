@@ -78,6 +78,29 @@ static class Program
         Expect(InspectionEngine.Evaluate(speck, regions, expected, classes, false, usable)
             .observations["left"].observation == "UNKNOWN", "colour share at the limit is not empty");
 
+        // Preserve decision precision on the wire: 249/25000 is below 1%, 250/25000 is not.
+        var boundaryPixels = new byte[200 * 125 * 3];
+        for (int i = 0; i < boundaryPixels.Length; i++) boundaryPixels[i] = 90;
+        for (int i = 0; i < 249; i++) {
+            boundaryPixels[i * 3] = boundaryPixels[i * 3 + 1] = 20;
+            boundaryPixels[i * 3 + 2] = 220;
+        }
+        double belowLimit = SlotPatch.ColoredShare(boundaryPixels, 200 * 3, new Rectangle(0, 0, 200, 125));
+        Expect(belowLimit == 249.0 / 25000, "249 coloured pixels in the 200x125 ROI");
+        var boundary = new[] { Frame("a", null, .02, belowLimit),
+            Frame("b", null, .02, belowLimit), Frame("c", null, .02, belowLimit) };
+        var precise = InspectionEngine.Evaluate(boundary, regions, expected, classes, false, usable);
+        Expect(precise.observations["left"].observation == "MISSING" &&
+            precise.empty_evidence["left"].max_colored == 249.0 / 25000,
+            "below-limit colour evidence keeps its original precision");
+        boundaryPixels[249 * 3] = boundaryPixels[249 * 3 + 1] = 20;
+        boundaryPixels[249 * 3 + 2] = 220;
+        double atLimit = SlotPatch.ColoredShare(boundaryPixels, 200 * 3, new Rectangle(0, 0, 200, 125));
+        Expect(atLimit == 250.0 / 25000, "250 coloured pixels reach exactly 1%");
+        foreach (var frame in boundary) frame.Colored[1] = atLimit;
+        Expect(InspectionEngine.Evaluate(boundary, regions, expected, classes, false, usable)
+            .observations["left"].observation == "UNKNOWN", "exactly 1% does not confirm missing");
+
         var unusable = new EmptyReference { Usable = new[] { true, false, true } };
         Expect(InspectionEngine.Evaluate(near, regions, expected, classes, true, unusable)
             .observations["left"].Hold == ObservationHold.EmptyReferenceUnusable, "empty photo with a part cannot confirm");
@@ -130,8 +153,31 @@ static class Program
         var dark = (byte[])blue.Clone();
         for (int i = 0; i < dark.Length; i++) dark[i] = (byte)(dark[i] / 4);
         Expect(SlotPatch.ColoredShare(dark, stride, box) == 0, "dark pixels are not part colour");
-        try { SlotPatch.Signature(pixels, stride, new Rectangle(0, 0, 10, 10)); Expect(false, "tiny region accepted"); }
-        catch (ArgumentException) { }
+        var tiny = SlotPatch.Signature(pixels, stride, new Rectangle(0, 0, 24, 40));
+        Expect(tiny == null, "a narrow ROI disables only its empty patch comparison");
+        Expect(Double.IsNaN(SlotPatch.Distance(tiny, first)) &&
+            Double.IsNaN(SlotPatch.ChangedCells(first, tiny)), "unmeasurable patch is not empty evidence");
+        var smallRegions = new[] { RectangleF.FromLTRB(0, 0, .1f, .1f),
+            RectangleF.FromLTRB(.2f, .2f, .2375f, .28333334f), RectangleF.FromLTRB(.6f, .2f, .8f, .5f) };
+        InspectionEngine.ValidateRegions(smallRegions);
+        var usable = new EmptyReference { Usable = new[] { true, false, true } };
+        var frames = new[] { Frame("small-a", null, .01), Frame("small-b", null, .01), Frame("small-c", null, .01) };
+        foreach (var frame in frames) {
+            frame.Hits = new List<Detection>();
+            frame.EmptyDistance = new[] { 0.0, Double.NaN, 0.0 };
+            frame.EmptyChanged = new[] { 0.0, Double.NaN, 0.0 };
+            frame.Colored = new double[3];
+        }
+        var result = InspectionEngine.Evaluate(frames, smallRegions, new[] { "H1", "L1", "R1" },
+            File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "classes.txt")), false, usable);
+        Expect(result.observations["left"].observation == "UNKNOWN" &&
+            result.observations["head"].observation == "MISSING" &&
+            result.observations["right"].observation == "MISSING", "small slot does not discard other slots");
+        foreach (var frame in frames) frame.Hits.Add(new Detection { ClassId = 2, Score = .95f,
+            Box = new RectangleF(frame.Size.Width * .21f, frame.Size.Height * .21f, 1, 1) });
+        Expect(InspectionEngine.Evaluate(frames, smallRegions, new[] { "H1", "L1", "R1" },
+            File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "classes.txt")), false, usable).observations["left"].observation == "SEEN",
+            "small ROI still allows YOLO detection");
     }
 
     static void CheckRotationGeometry()

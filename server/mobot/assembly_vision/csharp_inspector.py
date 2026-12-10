@@ -156,12 +156,18 @@ class CSharpInspector:
             return None
         key = (stat.st_mtime_ns, stat.st_size)
         if self._empty is None or self._empty[0] != key:
-            image = cv2.imdecode(np.frombuffer(self.empty_path.read_bytes(), np.uint8),
-                                 cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
             encoded = None
-            if image is not None:
-                ok, data = cv2.imencode(".png", image)
-                encoded = ((image.shape[1], image.shape[0]), data.tobytes()) if ok else None
+            try:
+                contents = self.empty_path.read_bytes()
+                image = cv2.imdecode(np.frombuffer(contents, np.uint8),
+                    cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION) if contents else None
+                if image is not None:
+                    ok, data = cv2.imencode(".png", image)
+                    encoded = ((image.shape[1], image.shape[0]), data.tobytes()) if ok else None
+            except (OSError, cv2.error):
+                # An optional empty-slot reference must not prevent normal part detection.
+                # Retry transient read/decode errors on the next inspection.
+                return None
             self._empty = (key, encoded)
         encoded = self._empty[1]
         return encoded[1] if encoded is not None and encoded[0] == tuple(size) else None
