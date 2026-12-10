@@ -16,7 +16,10 @@ import numpy as np
 from werkzeug.security import generate_password_hash
 
 from app import create_app
-from assembly_vision.csharp_inspector import CSharpInspector, InspectorError, display_to_raw, load_profile
+import cv2
+
+from assembly_vision.csharp_inspector import (CHANGED_CELLS_LIMIT, COLORED_LIMIT, CSharpInspector, InspectorError,
+                                              display_to_raw, load_profile)
 from factory_v1 import contracts
 from factory_v1.common import now, uid
 from factory_v1.devices import SimDevice
@@ -49,6 +52,25 @@ def seen(code, confidence=0.91):
 
 
 UNKNOWN = dict(observation="UNKNOWN", observed_id=None, confidence=None)
+MISSING = dict(observation="MISSING", observed_id=None, confidence=None)
+
+
+def empty_evidence(missing=(), changed=0.08, colored=0.0002):
+    """C# output for an empty-slot comparison; slots in `missing` matched the body-only photo."""
+    return {slot: dict(usable=True, matched=slot in missing, max_distance=3.1 if slot in missing else 40.0,
+                       max_changed_cells=changed if slot in missing else 0.45,
+                       max_colored=colored if slot in missing else 0.3)
+            for slot in ("head", "left", "right")}
+
+
+def distinct_frames(count=3, size=(1080, 1920)):
+    return [np.full((*size, 3), 10 + index, dtype=np.uint8) for index in range(count)]
+
+
+def write_empty(folder, size=(1920, 1080)):
+    path = Path(folder) / "empty.jpg"
+    path.write_bytes(cv2.imencode(".jpg", np.full((size[1], size[0], 3), 90, np.uint8))[1].tobytes())
+    return path
 
 
 class FakeRunner:
@@ -64,19 +86,32 @@ class FakeRunner:
         if self.error:
             raise self.error
         regions = json.loads(Path(arguments[2]).read_text(encoding="ascii"))
-        frame_path = Path(arguments[6])
-        self.calls.append(dict(arguments=arguments, options=options, regions=regions,
-                               frame_exists=frame_path.is_file()))
+        end = arguments.index("--rotate")
+        photos = [Path(path) for path in arguments[6:end]]
+        empty = Path(arguments[arguments.index("--empty") + 1]) if "--empty" in arguments else None
+        self.calls.append(dict(arguments=arguments, options=options, regions=regions, photos=len(photos),
+                               frame_exists=all(path.is_file() for path in photos),
+                               distinct=len({path.read_bytes() for path in photos}),
+                               empty=empty is not None and empty.is_file()))
         expected = dict(zip(("head", "left", "right"), arguments[3:6]))
         rotation = int(arguments[arguments.index("--rotate") + 1])
         observations = self.observations or {slot: seen(code) for slot, code in expected.items()}
-        body = dict(verdict="PASS", frame_count=1, expected=expected, observations=observations, defects=[],
-                    reasons=[], rotation=rotation, coordinate_space="RAW_NORMALIZED_LTRB",
-                    frame_size=self.overrides.pop("frame_size", [1920, 1080]), detections=[[]])
+        if callable(observations):
+            observations = observations(len(self.calls))
+        body = dict(verdict="PASS", frame_count=len(photos), distinct_frames=len(photos), expected=expected,
+                    observations=observations, defects=[], reasons=[], rotation=rotation,
+                    coordinate_space="RAW_NORMALIZED_LTRB",
+                    empty_limits=dict(changed_cells=0.15, cell_threshold=30.0, colored=0.01),
+                    empty_evidence=self.evidence(observations) if empty else None,
+                    frame_size=self.overrides.pop("frame_size", [1920, 1080]), detections=[[] for _ in photos])
         body.update({k: v for k, v in self.overrides.items() if k not in ("stdout", "stderr", "returncode")})
         stdout = self.overrides.get("stdout", json.dumps(body).encode())
         return SimpleNamespace(returncode=self.overrides.get("returncode", 0), stdout=stdout,
                                stderr=self.overrides.get("stderr", b""))
+
+    @staticmethod
+    def evidence(observations):
+        return empty_evidence([slot for slot, row in observations.items() if row["observation"] == "MISSING"])
 
 
 class ProfileTests(unittest.TestCase):
@@ -261,6 +296,226 @@ class InspectorTests(unittest.TestCase):
             self.assertIsNone(vision.inspection_worker)
             load.assert_called_once()
             self.assertEqual(vision.run_inspection("job", lambda preview: "inline"), "inline")
+
+
+class EmptyReferenceTests(unittest.TestCase):
+    """MISSING needs three distinct frames of one stop and a body-only empty-slot photo."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.exe = install_inspector_files(self.folder)
+        write_profile(self.folder)
+        self.frames = distinct_frames()
+
+    def make(self, runner, empty=True):
+        path = write_empty(self.folder) if empty else self.folder / "empty.jpg"
+        return CSharpInspector(self.exe, self.folder / "yolo-regions.json", 90, 15, runner=runner, empty_path=path)
+
+    def inspect(self, inspector, frames=None):
+        frames = self.frames if frames is None else frames
+        result = inspector.inspect_product(cycle_id=str(uuid4()), inspection_id=str(uuid4()), frame=frames[0],
+                                           frame_id="cam1-frame", captured_at=now(), qr_read="PALLET-01", spec=SPEC,
+                                           extra_frames=frames[1:])
+        contracts.vision(result)
+        return result
+
+    def test_three_distinct_frames_and_empty_photo_confirm_missing(self):
+        runner = FakeRunner({"head": seen("H2"), "left": MISSING, "right": seen("R1")})
+        result = self.inspect(self.make(runner))
+        call = runner.calls[0]
+        self.assertEqual((call["photos"], call["distinct"], call["empty"]), (3, 3, True))
+        self.assertEqual(call["arguments"][-4:-2], ["--rotate", "90"])
+        self.assertEqual(result["left"], MISSING)
+        self.assertEqual(set(result), {"inspection_id", "cycle_id", "frame_id", "captured_at", "image_ref",
+                                       "model_version", "calibration_id", "qr_read", "head", "left", "right"})
+        self.assertEqual(contracts.inspect_result(result, SPEC, "PALLET-01", 3)[:2], ("PART_MISSING", ["PART_MISSING"]))
+
+    def test_missing_without_complete_empty_evidence_is_rejected(self):
+        missing = {"head": seen("H2"), "left": MISSING, "right": seen("R1")}
+        broken = {
+            "unmatched": empty_evidence(),
+            "too-changed": empty_evidence(["left"], changed=CHANGED_CELLS_LIMIT + 0.001),
+            "coloured": empty_evidence(["left"], colored=COLORED_LIMIT),
+            "no-cells": {**empty_evidence(["left"]),
+                         "left": dict(usable=True, matched=True, max_changed_cells=None, max_colored=0.0)},
+            "no-colour": {**empty_evidence(["left"]),
+                          "left": dict(usable=True, matched=True, max_changed_cells=0.05, max_colored=None)},
+            "unusable": {**empty_evidence(["left"]),
+                         "left": dict(usable=False, matched=True, max_changed_cells=0.05, max_colored=0.0)},
+            "absent": None,
+        }
+        for name, evidence in broken.items():
+            with self.subTest(name), self.assertRaises(InspectorError):
+                self.inspect(self.make(FakeRunner(missing, empty_evidence=evidence)))
+        with self.assertRaises(InspectorError):
+            self.inspect(self.make(FakeRunner(missing, distinct_frames=2)))
+        labelled = {"head": seen("H2"), "left": dict(observation="MISSING", observed_id="L3", confidence=None),
+                    "right": seen("R1")}
+        with self.assertRaises(InspectorError):
+            self.inspect(self.make(FakeRunner(labelled)))
+
+    def test_repeated_or_too_few_frames_never_use_the_empty_photo(self):
+        same = [self.frames[0], self.frames[0].copy(), self.frames[0].copy()]
+        for name, frames in {"repeated": same, "two": self.frames[:2], "one": self.frames[:1]}.items():
+            runner = FakeRunner({"head": seen("H2"), "left": UNKNOWN, "right": seen("R1")})
+            with self.subTest(name):
+                result = self.inspect(self.make(runner), frames)
+                call = runner.calls[0]
+                self.assertEqual((call["empty"], call["photos"]), (False, len({f.tobytes() for f in frames})))
+                self.assertEqual(contracts.inspect_result(result, SPEC, "PALLET-01", 3)[0], "INDETERMINATE")
+                with self.assertRaises(InspectorError):
+                    self.inspect(self.make(FakeRunner({"head": seen("H2"), "left": MISSING, "right": seen("R1")})),
+                                 frames)
+
+    def test_occluded_or_uncertain_slot_stays_unknown(self):
+        runner = FakeRunner({"head": seen("H2"), "left": UNKNOWN, "right": seen("R1")})
+        result = self.inspect(self.make(runner))
+        self.assertTrue(runner.calls[0]["empty"])
+        self.assertEqual(result["left"], UNKNOWN)
+        self.assertEqual(contracts.inspect_result(result, SPEC, "PALLET-01", 3)[0], "INDETERMINATE")
+
+    def test_missing_or_mismatched_empty_photo_is_not_sent(self):
+        runner = FakeRunner()
+        self.inspect(self.make(runner, empty=False))
+        self.assertFalse(runner.calls[0]["empty"])
+        write_empty(self.folder, size=(1280, 720))
+        inspector = CSharpInspector(self.exe, self.folder / "yolo-regions.json", 90, 15, runner=runner,
+                                    empty_path=self.folder / "empty.jpg")
+        self.assertIsNone(inspector.empty_reference((1920, 1080)))
+        self.inspect(inspector)
+        self.assertFalse(runner.calls[1]["empty"])
+        write_empty(self.folder)
+        self.assertIsNotNone(inspector.empty_reference((1920, 1080)))  # reloaded after the file changed
+
+    def test_colored_pixel_boundary_preserves_full_precision(self):
+        observations = {"head": seen("H2"), "left": MISSING, "right": seen("R1")}
+        runner = FakeRunner(observations, empty_evidence=empty_evidence(["left"], colored=249 / 25000))
+        self.assertEqual(self.inspect(self.make(runner))["left"], MISSING)
+        with self.assertRaises(InspectorError):
+            self.inspect(self.make(FakeRunner(observations,
+                empty_evidence=empty_evidence(["left"], colored=250 / 25000))))
+
+    def test_unreadable_empty_reference_keeps_seen_and_blocks_missing(self):
+        for failure in ("zero-bytes", "invalid-image", "decode-error", "read-error"):
+            with self.subTest(failure=failure):
+                runner = FakeRunner()
+                inspector = self.make(runner)
+                if failure == "zero-bytes":
+                    inspector.empty_path.write_bytes(b"")
+                elif failure == "invalid-image":
+                    inspector.empty_path.write_bytes(b"not an image")
+                original_read = Path.read_bytes
+
+                def read_bytes(path):
+                    if failure == "read-error" and path == inspector.empty_path:
+                        raise PermissionError("reference is temporarily unreadable")
+                    return original_read(path)
+
+                original_decode = cv2.imdecode
+
+                def decode(*args, **kwargs):
+                    if failure == "decode-error":
+                        raise cv2.error("reference decoding failed")
+                    return original_decode(*args, **kwargs)
+
+                with patch.object(Path, "read_bytes", read_bytes), patch.object(cv2, "imdecode", decode):
+                    result = self.inspect(inspector)
+                    self.assertEqual(result["head"]["observation"], "SEEN")
+                    self.assertEqual(result["left"]["observation"], "SEEN")
+                    self.assertFalse(runner.calls[0]["empty"])
+                    runner.observations = {"head": seen("H2"), "left": MISSING, "right": seen("R1")}
+                    with self.assertRaises(InspectorError):
+                        self.inspect(inspector)
+                    self.assertEqual(len(runner.calls), 2)
+
+    def test_settings_use_the_assembly_vision_empty_photo(self):
+        inspector = CSharpInspector.from_settings(self.folder, dict(csharp_inspector=dict(executable=str(self.exe))),
+                                                  self.folder)
+        self.assertEqual(inspector.empty_path, self.folder / "empty.jpg")
+        custom = self.folder / "custom-empty.jpg"
+        inspector = CSharpInspector.from_settings(
+            self.folder, dict(csharp_inspector=dict(executable=str(self.exe), empty_image=str(custom))), self.folder)
+        self.assertEqual(inspector.empty_path, custom)
+
+
+class CollectFramesTests(unittest.TestCase):
+    def make(self, **settings):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        app = SimpleNamespace(logger=Mock(), config={"ORDER_DB": str(Path(temp.name) / "o.sqlite3"),
+                                                     "V1_SETTINGS": dict(settings)})
+        vision = PcVision(app)
+        self.addCleanup(vision.close)
+        return vision
+
+    def feed(self, vision, ids, every=0.05):
+        def run():
+            for index, frame_id in enumerate(ids):
+                vision.frames["cam1"] = (time.monotonic(), np.full((4, 4, 3), index, np.uint8), frame_id, now())
+                time.sleep(every)
+        worker = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(worker.shutdown)
+        return worker.submit(run)
+
+    def test_collects_later_distinct_frames_of_the_same_camera(self):
+        vision = self.make(inspection_frame_interval_ms=60, inspection_frame_timeout_seconds=5)
+        vision.frames["cam1"] = (time.monotonic(), np.zeros((4, 4, 3), np.uint8), "F0", now())
+        self.feed(vision, ["F0", "F1", "F1", "F2", "F3", "F4", "F5"])
+        frames = vision.collect_frames("cam1", "F0", 2)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(len({frame.tobytes() for frame in frames}), 2)
+        self.assertTrue(all(frame.any() for frame in frames))  # never the first frame again
+
+    def test_timeout_returns_fewer_frames(self):
+        vision = self.make(inspection_frame_timeout_seconds=0.3)
+        vision.frames["cam1"] = (time.monotonic(), np.zeros((4, 4, 3), np.uint8), "F0", now())
+        started = time.perf_counter()
+        self.assertEqual(vision.collect_frames("cam1", "F0", 2), [])
+        self.assertLess(time.perf_counter() - started, 2)
+
+    def test_invalid_frame_settings_are_rejected(self):
+        for settings in (dict(inspection_frame_interval_ms="150"), dict(inspection_frame_interval_ms=5000),
+                         dict(inspection_frame_timeout_seconds=-1), dict(inspection_frame_timeout_seconds=60)):
+            vision = self.make(**settings)
+            with self.subTest(settings=settings), self.assertRaises(Exception):
+                vision.collect_frames("cam1", "F0", 2)
+
+    def test_csharp_worker_inspection_sends_three_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = install_inspector_files(folder)
+            (Path(folder) / "assembly-vision").mkdir()
+            write_profile(Path(folder) / "assembly-vision")
+            write_empty(Path(folder) / "assembly-vision")
+            app = SimpleNamespace(logger=Mock(), config={
+                "ORDER_DB": str(Path(folder) / "orders.sqlite3"),
+                "V1_SETTINGS": dict(inspection_camera="cam1", auto_inspection=True, vision_profile_approved=True,
+                                    inspection_rotation=90, inspection_engine="CSHARP",
+                                    inspection_frame_interval_ms=40, inspection_frame_timeout_seconds=5,
+                                    csharp_inspector=dict(executable=str(exe))),
+            })
+            vision = PcVision(app)
+            self.addCleanup(vision.close)
+            runner = vision.auto_inspector.runner = FakeRunner({"head": seen("H2"), "left": MISSING, "right": seen("R1")})
+            frames = distinct_frames(4)
+            sample = (frames[0], "F0", now())
+            vision.frames["cam1"] = (time.monotonic(), *sample)
+            def run():
+                for index in (1, 2, 3):
+                    time.sleep(0.06)
+                    vision.frames["cam1"] = (time.monotonic(), frames[index], f"F{index}", now())
+            feeder = ThreadPoolExecutor(max_workers=1)
+            self.addCleanup(feeder.shutdown)
+            feeder.submit(run)
+            with patch.object(vision.qr, "read_now", return_value={"pallet_id": "PALLET-01"}):
+                result = vision.inspect_product(str(uuid4()), str(uuid4()), SPEC, "PALLET-01", sample)
+            call = runner.calls[0]
+            self.assertEqual((call["photos"], call["distinct"], call["empty"]), (3, 3, True))
+            self.assertEqual((result["frame_id"], result["left"]), ("F0", MISSING))
+            # The archived photo is the representative (first) frame.
+            archived = cv2.imdecode(np.frombuffer(vision.inspection_image(result["image_ref"]), np.uint8), cv2.IMREAD_COLOR)
+            self.assertLess(abs(int(archived.mean()) - 10), 3)
 
 
 class BackgroundTaskTests(unittest.TestCase):
@@ -499,7 +754,8 @@ class GatedInspector:
     def accepts_frame(self, frame):
         return frame is not None
 
-    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None):
+    def inspect_product(self, *, cycle_id, inspection_id, frame, frame_id, captured_at, qr_read, spec, preview=None,
+                        extra_frames=()):
         call = SimpleNamespace(frame_id=frame_id, inspection_id=inspection_id, started=Event(), release=Event(),
                                preview_retried=Event(), finish=Event(), finished=Event(), image_ref=uuid4().hex)
         if not self.hold:
@@ -562,7 +818,9 @@ class PauseResumeInspectionTests(unittest.TestCase):
             original_start(db, cycle, command_id)
             self.app.config["V1_MODE"] = "HARDWARE"
             vision.simulation = False
-            vision.config.update(inspection_camera="cam1", auto_inspection=True, vision_profile_approved=True)
+            # These tests feed frames on a fake clock; the 3-frame wait is covered by CollectFramesTests.
+            vision.config.update(inspection_camera="cam1", auto_inspection=True, vision_profile_approved=True,
+                                 inspection_frame_timeout_seconds=0)
             vision.inspection_engine = "CSHARP"
             vision.auto_inspector = self.inspector
 

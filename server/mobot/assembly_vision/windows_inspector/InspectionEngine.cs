@@ -14,6 +14,21 @@ static class InspectionEngine
 {
     public const int MinimumFrames = 3;
     public const float SeenThreshold = 0.60f;
+    public const int PatchSize = 32;
+    /// <summary>A 32x32 patch cell counts as changed when its mean BGR difference to the empty photo exceeds this.</summary>
+    public const double CellChangeThreshold = 30.0;
+    /// <summary>
+    /// At most this share of cells may differ from the empty photo. A slightly shifted or tilted body edge
+    /// changes a thin band (measured 7-8%); a part or an occluding object changes far more (measured 29-58%).
+    /// </summary>
+    public const double ChangedCellsLimit = 0.15;
+    /// <summary>
+    /// Parts are strongly coloured (lime, yellow, blue, orange, red); body, background and pallet are not.
+    /// An empty slot must have fewer coloured pixels than this share (measured empty ≤0.2%, parts 24-39%).
+    /// </summary>
+    public const double ColoredLimit = 0.01;
+    public const int ColorSaturationMin = 90;
+    public const int ColorValueMin = 60;
     public static readonly string[] Slots = { "head", "left", "right" };
     public static readonly string[] SlotNames = { "머리", "왼팔", "오른팔" };
     public static readonly string[][] Choices = {
@@ -49,6 +64,13 @@ static class InspectionEngine
         }
     }
 
+    static double? MaxOrNull(IEnumerable<double> values, int count, int? digits = null)
+    {
+        var known = values.Where(value => !Double.IsNaN(value)).ToArray();
+        if (known.Length != count || known.Length == 0) return null;
+        return digits.HasValue ? Math.Round(known.Max(), digits.Value) : known.Max();
+    }
+
     public static InspectionResult CaptureFailure(string[] expected, int frameCount)
     {
         var result = new InspectionResult(expected, frameCount) { verdict = "INDETERMINATE" };
@@ -63,6 +85,17 @@ static class InspectionEngine
         IList<InspectionFrame> frames, IList<RectangleF> regions, string[] expected,
         string[] classNames, bool visibilityConfirmed)
     {
+        return Evaluate(frames, regions, expected, classNames, visibilityConfirmed, null);
+    }
+
+    /// <summary>
+    /// MISSING needs three distinct frames without any detection in the slot and, when an empty-slot
+    /// reference is given, every frame's slot patch must match that reference. Anything else stays UNKNOWN.
+    /// </summary>
+    public static InspectionResult Evaluate(
+        IList<InspectionFrame> frames, IList<RectangleF> regions, string[] expected,
+        string[] classNames, bool visibilityConfirmed, EmptyReference empty)
+    {
         ValidateRegions(regions);
         if (expected.Length != Slots.Length || expected.Where((code, index) => !Choices[index].Contains(code)).Any())
             throw new ArgumentException("주문 부품 코드를 확인하세요.");
@@ -72,7 +105,13 @@ static class InspectionEngine
             throw new ArgumentException("프레임 크기와 식별값을 확인하세요.");
         bool enoughDistinctFrames =
             frames.Select(frame => frame.Fingerprint).Distinct().Count() >= MinimumFrames;
+        if (empty != null && (empty.Usable == null || empty.Usable.Length != Slots.Length ||
+                              frames.Any(frame => frame.EmptyDistance == null || frame.EmptyDistance.Length != Slots.Length ||
+                                                  frame.EmptyChanged == null || frame.EmptyChanged.Length != Slots.Length ||
+                                                  frame.Colored == null || frame.Colored.Length != Slots.Length)))
+            throw new ArgumentException("빈 슬롯 기준 비교값이 모든 프레임에 필요합니다.");
         var result = new InspectionResult(expected, frames.Count);
+        if (empty != null) result.empty_evidence = new Dictionary<string, EmptyEvidence>();
 
         for (int i = 0; i < Slots.Length; i++)
         {
@@ -102,6 +141,13 @@ static class InspectionEngine
             else if (evidence.All(hits => hits.Length == 0))
             {
                 if (!enoughDistinctFrames) observed.Hold = ObservationHold.InsufficientFrames;
+                else if (empty != null)
+                {
+                    if (!empty.Usable[i]) observed.Hold = ObservationHold.EmptyReferenceUnusable;
+                    else if (frames.All(frame => frame.EmptyChanged[i] <= ChangedCellsLimit && frame.Colored[i] < ColoredLimit))
+                        observed.observation = "MISSING";
+                    else observed.Hold = ObservationHold.NotEmptyLike;
+                }
                 else if (visibilityConfirmed) observed.observation = "MISSING";
                 else observed.Hold = ObservationHold.VisibilityUnconfirmed;
             }
@@ -115,6 +161,16 @@ static class InspectionEngine
                 observed.Hold = ObservationHold.UnstableSignal;
             }
             result.observations.Add(slot, observed);
+            if (empty != null)
+            {
+                result.empty_evidence.Add(slot, new EmptyEvidence {
+                    usable = empty.Usable[i],
+                    matched = observed.observation == "MISSING",
+                    max_distance = MaxOrNull(frames.Select(frame => frame.EmptyDistance[i]), frames.Count, 3),
+                    max_changed_cells = MaxOrNull(frames.Select(frame => frame.EmptyChanged[i]), frames.Count),
+                    max_colored = MaxOrNull(frames.Select(frame => frame.Colored[i]), frames.Count),
+                });
+            }
 
             string reason = null;
             if (observed.observation == "MISSING") reason = "PART_MISSING";
@@ -142,6 +198,124 @@ sealed class InspectionFrame
     public Size Size;
     public string Fingerprint;
     public List<Detection> Hits;
+    /// <summary>Per-slot patch distance to the empty-slot reference (NaN when not measurable).</summary>
+    public double[] EmptyDistance;
+    /// <summary>Per-slot share (0-1) of 32x32 cells that differ from the empty photo.</summary>
+    public double[] EmptyChanged;
+    /// <summary>Per-slot share (0-1) of strongly coloured pixels.</summary>
+    public double[] Colored;
+}
+
+/// <summary>
+/// Body-only photo taken at the same CAM1 pose; Usable[i] is false when the slot shows a detection or
+/// coloured pixels there (the photo then cannot show what an empty slot looks like).
+/// </summary>
+sealed class EmptyReference
+{
+    public bool[] Usable;
+}
+
+sealed class EmptyEvidence
+{
+    public bool usable { get; set; }
+    public bool matched { get; set; }
+    public double? max_distance { get; set; }
+    public double? max_changed_cells { get; set; }
+    public double? max_colored { get; set; }
+}
+
+static class SlotPatch
+{
+    /// <summary>Pixel box of a normalized region, matching the Python Box rounding (floor/ceil, clipped).</summary>
+    public static Rectangle PixelBox(RectangleF region, Size size)
+    {
+        int left = Math.Max(0, (int)Math.Floor(region.Left * size.Width));
+        int top = Math.Max(0, (int)Math.Floor(region.Top * size.Height));
+        int right = Math.Min(size.Width, (int)Math.Ceiling(region.Right * size.Width));
+        int bottom = Math.Min(size.Height, (int)Math.Ceiling(region.Bottom * size.Height));
+        return Rectangle.FromLTRB(left, top, right, bottom);
+    }
+
+    /// <summary>
+    /// Area-averaged 32x32 BGR patch of a 24-bit BGR pixel buffer (stride bytes per row).
+    /// Each output cell averages the source pixels whose index falls in [floor(k*n/32), floor((k+1)*n/32)).
+    /// Returns null when the ROI cannot supply a pixel for every cell; YOLO still evaluates that slot.
+    /// </summary>
+    public static float[] Signature(byte[] bgr, int stride, Rectangle box)
+    {
+        if (box.Width < PatchCells || box.Height < PatchCells)
+            return null;
+        var patch = new float[PatchCells * PatchCells * 3];
+        for (int cy = 0; cy < PatchCells; cy++)
+        {
+            int y0 = box.Top + cy * box.Height / PatchCells, y1 = box.Top + (cy + 1) * box.Height / PatchCells;
+            for (int cx = 0; cx < PatchCells; cx++)
+            {
+                int x0 = box.Left + cx * box.Width / PatchCells, x1 = box.Left + (cx + 1) * box.Width / PatchCells;
+                double b = 0, g = 0, r = 0;
+                for (int y = y0; y < y1; y++)
+                {
+                    int row = y * stride;
+                    for (int x = x0; x < x1; x++)
+                    {
+                        int at = row + x * 3;
+                        b += bgr[at]; g += bgr[at + 1]; r += bgr[at + 2];
+                    }
+                }
+                double count = (double)(y1 - y0) * (x1 - x0);
+                int cell = (cy * PatchCells + cx) * 3;
+                patch[cell] = (float)(b / count); patch[cell + 1] = (float)(g / count); patch[cell + 2] = (float)(r / count);
+            }
+        }
+        return patch;
+    }
+
+    /// <summary>Share of 32x32 cells whose mean BGR difference exceeds the cell threshold.</summary>
+    public static double ChangedCells(float[] first, float[] second)
+    {
+        if (first == null || second == null) return Double.NaN;
+        if (first.Length != second.Length) throw new ArgumentException("패치 크기가 다릅니다.");
+        int changed = 0, cells = first.Length / 3;
+        for (int cell = 0; cell < cells; cell++)
+        {
+            int at = cell * 3;
+            double delta = (Math.Abs(first[at] - second[at]) + Math.Abs(first[at + 1] - second[at + 1]) +
+                            Math.Abs(first[at + 2] - second[at + 2])) / 3.0;
+            if (delta > InspectionEngine.CellChangeThreshold) changed++;
+        }
+        return (double)changed / cells;
+    }
+
+    /// <summary>Share of pixels in box whose HSV saturation and value pass the part-colour limits (OpenCV scale 0-255).</summary>
+    public static double ColoredShare(byte[] bgr, int stride, Rectangle box)
+    {
+        long colored = 0, total = 0;
+        for (int y = box.Top; y < box.Bottom; y++)
+        {
+            int row = y * stride;
+            for (int x = box.Left; x < box.Right; x++)
+            {
+                int at = row + x * 3;
+                int max = Math.Max(bgr[at], Math.Max(bgr[at + 1], bgr[at + 2]));
+                int min = Math.Min(bgr[at], Math.Min(bgr[at + 1], bgr[at + 2]));
+                total++;
+                if (max > InspectionEngine.ColorValueMin &&
+                    255.0 * (max - min) / max > InspectionEngine.ColorSaturationMin) colored++;
+            }
+        }
+        return total == 0 ? Double.NaN : (double)colored / total;
+    }
+
+    public static double Distance(float[] first, float[] second)
+    {
+        if (first == null || second == null) return Double.NaN;
+        if (first.Length != second.Length) throw new ArgumentException("패치 크기가 다릅니다.");
+        double sum = 0;
+        for (int i = 0; i < first.Length; i++) sum += Math.Abs(first[i] - second[i]);
+        return sum / first.Length;
+    }
+
+    const int PatchCells = InspectionEngine.PatchSize;
 }
 
 sealed class PartObservation
@@ -159,6 +333,8 @@ enum ObservationHold
     NoFrame,
     InsufficientFrames,
     VisibilityUnconfirmed,
+    EmptyReferenceUnusable,
+    NotEmptyLike,
     WeakSignal,
     UnstableSignal,
 }
@@ -186,6 +362,8 @@ sealed class InspectionResult
     public readonly Dictionary<string, PartObservation> observations = new Dictionary<string, PartObservation>();
     public readonly List<PartDefect> defects = new List<PartDefect>();
     public readonly List<string> reasons = new List<string>();
+    /// <summary>Only set when an empty-slot reference was supplied.</summary>
+    public Dictionary<string, EmptyEvidence> empty_evidence;
 
 }
 

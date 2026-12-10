@@ -12,7 +12,9 @@
   "auto_inspection": false,
   "inspection_rotation": 0,
   "inspection_engine": "PYTHON",
-  "csharp_inspector": {"executable": null, "timeout_seconds": 15},
+  "csharp_inspector": {"executable": null, "timeout_seconds": 15, "empty_image": null},
+  "inspection_frame_interval_ms": 150,
+  "inspection_frame_timeout_seconds": 3,
   "vision_module": null,
   "vision_profile_approved": false,
   "calibration_profile": {"approved": false, "part_order": []}

@@ -377,24 +377,95 @@ static class Program
         }).ToList();
     }
 
+    /// <summary>Removes "--empty path" and returns the path, or null.</summary>
+    static string TakeEmpty(ref string[] args)
+    {
+        var rest = new List<string>();
+        string empty = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] != "--empty") { rest.Add(args[i]); continue; }
+            if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                throw new ArgumentException("--empty 뒤에 빈 슬롯 기준 사진을 지정하세요.");
+            if (empty != null) throw new ArgumentException("--empty는 한 번만 지정하세요.");
+            empty = args[++i];
+        }
+        args = rest.ToArray();
+        return empty;
+    }
+
+    static byte[] BgrPixels(Bitmap image, out int stride)
+    {
+        // Clone converts the pixel format without resampling.
+        using (var copy = image.Clone(new Rectangle(0, 0, image.Width, image.Height), PixelFormat.Format24bppRgb))
+        {
+            var data = copy.LockBits(new Rectangle(0, 0, copy.Width, copy.Height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                stride = Math.Abs(data.Stride);
+                var bytes = new byte[stride * copy.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                return bytes;
+            }
+            finally { copy.UnlockBits(data); }
+        }
+    }
+
+    static float[][] SlotSignatures(Bitmap image, IList<RectangleF> regions, out double[] colored)
+    {
+        int stride;
+        var pixels = BgrPixels(image, out stride);
+        var boxes = regions.Select(region => SlotPatch.PixelBox(region, image.Size)).ToArray();
+        colored = boxes.Select(box => SlotPatch.ColoredShare(pixels, stride, box)).ToArray();
+        return boxes.Select(box => SlotPatch.Signature(pixels, stride, box)).ToArray();
+    }
+
+    static bool CenterInside(Detection hit, RectangleF region, Size size)
+    {
+        return region.Contains((hit.Box.Left + hit.Box.Width / 2) / size.Width, (hit.Box.Top + hit.Box.Height / 2) / size.Height);
+    }
+
     static void InspectImages(string[] args)
     {
         const string confirmOption = "--confirm-visible";
         int rotation = TakeRotation(ref args);
+        string emptyPath = TakeEmpty(ref args);
         var imageArguments = args.Skip(5).ToArray();
         bool visibilityConfirmed = imageArguments.Contains(confirmOption);
         var imagePaths = imageArguments.Where(argument => argument != confirmOption).ToArray();
         if (args.Length < 6 || imagePaths.Length == 0 || imagePaths.Any(path => path.StartsWith("--", StringComparison.Ordinal)))
-            throw new ArgumentException("--inspect-images regions.json H1 L1 R2 image1.jpg [image2.jpg image3.jpg] [--confirm-visible] [--rotate 90]");
+            throw new ArgumentException("--inspect-images regions.json H1 L1 R2 image1.png [image2.png image3.png] [--empty empty.png] [--confirm-visible] [--rotate 90]");
+        if (emptyPath != null && visibilityConfirmed)
+            throw new ArgumentException("--empty와 --confirm-visible은 함께 쓸 수 없습니다.");
         var rects = new JavaScriptSerializer().Deserialize<float[][]>(File.ReadAllText(args[1]));
         if (rects == null || rects.Any(rect => rect == null || rect.Length != 4))
             throw new ArgumentException("regions.json에 [left, top, right, bottom] 영역 3개를 넣으세요.");
         var regions = rects.Select(rect => RectangleF.FromLTRB(rect[0], rect[1], rect[2], rect[3])).ToArray();
+        InspectionEngine.ValidateRegions(regions);
         var expected = args.Skip(2).Take(3).ToArray();
         var frames = new List<InspectionFrame>();
         using (var detector = new Detector())
         using (var sha = SHA256.Create())
         {
+            EmptyReference empty = null;
+            float[][] emptyPatches = null;
+            Size emptySize = Size.Empty;
+            if (emptyPath != null)
+            {
+                using (var image = new Bitmap(emptyPath))
+                {
+                    emptySize = image.Size;
+                    var hits = detector.Predict(image, rotation);
+                    double[] emptyColored;
+                    emptyPatches = SlotSignatures(image, regions, out emptyColored);
+                    // A slot that already shows a part (detection or part colour) in the body-only photo cannot prove an empty slot.
+                    empty = new EmptyReference {
+                        Usable = regions.Select((region, slot) => emptyPatches[slot] != null &&
+                                                                  !hits.Any(hit => CenterInside(hit, region, image.Size)) &&
+                                                                  emptyColored[slot] < InspectionEngine.ColoredLimit).ToArray()
+                    };
+                }
+            }
             foreach (string path in imagePaths)
             {
                 using (var image = new Bitmap(path))
@@ -402,15 +473,32 @@ static class Program
                 {
                     image.Save(pixels, ImageFormat.Png);
                     var fingerprint = Convert.ToBase64String(sha.ComputeHash(pixels.ToArray()));
-                    frames.Add(new InspectionFrame { Size = image.Size, Fingerprint = fingerprint, Hits = detector.Predict(image, rotation) });
+                    var frame = new InspectionFrame { Size = image.Size, Fingerprint = fingerprint, Hits = detector.Predict(image, rotation) };
+                    if (empty != null)
+                    {
+                        if (image.Size != emptySize)
+                            throw new ArgumentException("빈 슬롯 기준 사진과 검사 프레임의 해상도가 다릅니다.");
+                        double[] colored;
+                        var patches = SlotSignatures(image, regions, out colored);
+                        frame.EmptyDistance = patches.Select((patch, slot) => SlotPatch.Distance(patch, emptyPatches[slot])).ToArray();
+                        frame.EmptyChanged = patches.Select((patch, slot) => SlotPatch.ChangedCells(patch, emptyPatches[slot])).ToArray();
+                        frame.Colored = colored;
+                    }
+                    frames.Add(frame);
                 }
             }
-            var result = InspectionEngine.Evaluate(frames, regions, expected, detector.Names, visibilityConfirmed);
+            var result = InspectionEngine.Evaluate(frames, regions, expected, detector.Names, visibilityConfirmed, empty);
             // Regions, boxes and frame size all use the source (unrotated) frame.
             var output = new Dictionary<string, object> {
                 { "verdict", result.verdict }, { "frame_count", result.frame_count },
+                { "distinct_frames", frames.Select(frame => frame.Fingerprint).Distinct().Count() },
                 { "expected", result.expected }, { "observations", result.observations },
                 { "defects", result.defects }, { "reasons", result.reasons },
+                { "empty_evidence", result.empty_evidence },
+                { "empty_limits", new Dictionary<string, object> {
+                    { "changed_cells", InspectionEngine.ChangedCellsLimit }, { "cell_threshold", InspectionEngine.CellChangeThreshold },
+                    { "colored", InspectionEngine.ColoredLimit },
+                } },
                 { "rotation", rotation }, { "coordinate_space", "RAW_NORMALIZED_LTRB" },
                 { "frame_size", new[] { frames[0].Size.Width, frames[0].Size.Height } },
                 { "detections", frames.Select(frame => DescribeHits(frame.Hits, frame.Size, detector.Names)).ToList() },
