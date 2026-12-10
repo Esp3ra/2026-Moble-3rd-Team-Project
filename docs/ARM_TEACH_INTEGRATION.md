@@ -164,6 +164,28 @@ ARM 비공개 설정에는 기존 인증·포트 설정과 함께 다음 값을 
 
 서버와 ARM을 함께 검토하는 내부 계약에는 새 장비 기능 `TAUGHT_PART_REWORK_V1`과 완료 이벤트 `ARM_REWORK_PART_COMPLETED`가 포함됩니다. 완료 이벤트는 부위·이전 검사 ID·경로 ID와 해시를 명령과 대조합니다. 장착 성공은 새 YOLO 검사로 확인합니다.
 
+### 전체 부품 등록과 서버 인계
+
+지원 대상은 머리 H1·H2, 왼팔 L1~L3, 오른팔 R1~R3입니다. 18개 주문에서 HEAD·LEFT·RIGHT 중 **한 부위만 MISSING**인 54가지 선택이 가능하며, BODY 재작업이나 여러 부위 동시 재작업은 포함하지 않습니다. 다른 부위가 주문과 일치하지 않거나 UNKNOWN이면 자동 장착하지 않습니다.
+
+기존 승인 묶음에서 주문별 부품 경로 후보를 생성할 수 있습니다. 표시 이름이나 ID 접미사를 추측하지 않고 저장된 부품·좌우 메타데이터를 대조하며, 중복된 경로는 `--roles` JSON으로 선택해야 합니다. 이 작업은 로봇에 연결하지 않습니다.
+
+```sh
+python -m devices.mycobot_pi.taught_rework_catalog \
+  --profile /private/current-taught-profile.json \
+  --output-dir /private/new-rework-candidates
+```
+
+- `candidate-rework-routes.json`: 주문×부위 후보 전체. 새 후보의 `evidence`는 `null`이므로 운영 내보내기 검사를 통과하지 않습니다.
+- `registered-rework-routes.json`: 원본에 등록돼 있고 같은 주문·부위·시퀀스에 해당하는 항목만 보존합니다. 원본의 승인 유효기간을 연장하지 않습니다.
+- `report.json`: 후보와 기존 등록 수, 부품별 선택 ID와 해시입니다. 후보 생성 성공은 실물 장착 성공을 뜻하지 않습니다.
+
+현장에서는 나머지 부품이 붙은 해당 주문 상태에서 누락 부위의 단독 경로를 확인한 뒤, 검증한 항목만 별도 `tested-rework-routes.json`에 모으고 각 `evidence`에 실제 기록을 적습니다. 기존 `taught_profile --rework-routes`로 새 묶음을 내보낸 후 Pi 승인 묶음과 서버 `arm`의 route ID·해시·`allowed_rework`를 함께 맞춥니다. 코드 병합만으로 기존 한 부위 등록이 54개로 바뀌지 않습니다. 기존 장치 주소·토큰·LINE·카메라 설정을 덮어쓰지 않습니다.
+
+서버 시험은 새 회차의 전체 조립 완료 → 같은 팔레트 QR의 단일 MISSING → `REWORK_PART` 1회 → 새 검사 ID의 PASS → IR2 이송 순서로 확인합니다. 이전 회차의 조립 기록이나 이전 검사 PASS를 재사용하지 않습니다. 부품 배치를 바꾸는 작업은 장비가 멈춘 현장 절차로 수행하고, 자동 검사 시작 시점보다 WPF 정지 클릭이 빠를 것이라고 가정하지 않습니다.
+
+IR1과 ARM이 IDLE일 때 완료한 PAUSE→RESUME은 마지막 완료 표시를 바꿀 수 있습니다. 서버는 그 앞의 같은 boot·cycle 실제 조립/IR1 정차 완료와 각 제어 완료 이벤트를 대조합니다. 그 사이 새 동작, 미확정 결과, 미수신 완료나 재부팅이 있으면 재작업을 시작하지 않습니다.
+
 ## 검증 경계
 
 오프라인·대역 검사는 주문 매핑, 원문 경로 보존, 승인·해시·유효기간, 명령 중복, 정지/실패, 검사 전 이송 차단, 기존 CAM2 회귀와 격리 패키지 실행을 대상으로 한다. CI의 기존 Python 전체 검사가 새 테스트도 발견한다.

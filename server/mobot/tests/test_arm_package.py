@@ -22,7 +22,7 @@ class PackageTests(unittest.TestCase):
                 self.assertIn('factory_v1/assembly_parts.py', names)
                 self.assertIn('docs/ARM_TEACH_INTEGRATION.md', names)
                 self.assertIn('devices/mycobot_pi/simple_move.py', names)
-                for module in ('teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py', 'taught_catalog.py'):
+                for module in ('teach_model.py', 'teach_worker.py', 'teach_app.py', 'taught_profile.py', 'taught_driver.py', 'taught_catalog.py', 'taught_rework_catalog.py'):
                     self.assertIn('devices/mycobot_pi/'+module, names)
                 self.assertFalse(any(n.endswith(('.sqlite3', '.pem', 'config.json', '.pyc')) for n in names))
                 archive.extractall(root/'bundle')
@@ -40,7 +40,7 @@ class PackageTests(unittest.TestCase):
                     text=True, encoding='utf-8', timeout=15)
                 self.assertEqual(help_result.returncode, 0, help_result.stderr)
                 self.assertIn('--help', help_result.stdout)
-            for module in ('taught_profile', 'taught_catalog'):
+            for module in ('taught_profile', 'taught_catalog', 'taught_rework_catalog'):
                 help_result = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-B', '-c',
                     "import sys,runpy; sys.path.insert(0,sys.argv[1]); "
                     "module=sys.argv[2]; sys.argv=[module,'--help']; runpy.run_module(module,run_name='__main__')",
