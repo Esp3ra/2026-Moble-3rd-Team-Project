@@ -194,3 +194,40 @@ PAUSE는 팔·집게 정지를 읽은 뒤 응답한다. RESUME는 해당 부팅�
 
 설정 예시·인계·새 내부 완료 계약·검증 경계는
 [ARM_TEACH_INTEGRATION](../../docs/ARM_TEACH_INTEGRATION.md)을 참고하세요.
+
+## Pi 부팅 서비스와 장애 로그
+
+운영 서비스는 `systemd-run --user`의 임시 unit 대신
+`~/.config/systemd/user/mobot-arm-rework.service`에 영구 등록합니다.
+`WorkingDirectory`와 `ExecStart`에는 검증한 배포본의 절대 경로를 고정하고,
+`--config`에는 저장소 밖의 운영 설정을 지정합니다. 교체 전에는 기존 서비스가
+IDLE이며 미완료 명령이 없는지 확인하고 SQLite backup API로 journal을 보존합니다.
+기존 unit은 정지 후 mask하여 이전 SSH 시작 스크립트가 다시 띄우지 못하게 합니다.
+새 unit에는 `WantedBy=default.target`, `Restart=on-failure`, `UMask=0077`,
+`StandardOutput=journal`, `StandardError=journal`을 사용합니다.
+
+`loginctl enable-linger <운영사용자>`와 `systemctl --user enable <새서비스>`를
+함께 설정해야 로그인하지 않은 부팅에서도 사용자 서비스가 시작됩니다.
+NTP 동기화를 기다리는 시작 전 검사를 두는 경우, 시간 조회 자체에는 timeout을
+두되 네트워크가 늦게 붙어도 계속 기다리도록 합니다. 이 대기 동안 UART는 열지
+않으며 `TimeoutStartSec=infinity`로 시작 대기만 허용합니다. 동기화 후 `--check`를
+통과한 설정으로 실행합니다. 운영 실행 실패의 재시도 제한은 별도로 유지합니다.
+
+정상 종료 요청은 실행·접수 중인 명령이 없을 때 복구 오류를 새로 만들지 않습니다.
+실행 중 종료, 미완료 명령, 실제 장치 오류는 기존처럼 `UNKNOWN`·복구 사유를
+보존합니다. 이전 버전의 정상 종료가 이미 만든 복구 상태도 DB에서 직접 지우지
+말고, 기존 인계 상태와 실제 빈 집게·승인 대기 위치를 확인한 후 공식
+`--reconcile` 절차로 기록합니다. 자동 시작에 `--reconcile`을 넣지 않습니다.
+
+`/etc/systemd/journald.conf.d/`에서 `Storage=persistent`와 용량·기간 상한을
+설정하고 `/var/log/journal`을 준비한 뒤 journal을 flush합니다. 서비스 출력과
+커널 기록은 `journalctl --user -u <새서비스>` 및 `sudo journalctl -k`로 확인합니다.
+어댑터가 처리한 오류는 SQLite journal과 같은 위치의 `*.taught.jsonl`에도 남으므로
+두 파일을 함께 보존해야 합니다. 잘못된 SDK 조회 결과는 `read_miss`에 조회 이름,
+반환형·길이·제한된 값, 시도 번호·시간, 실행 단계와 함께 남깁니다.
+
+시리얼 진단은 서비스를 정지하고 `/dev/ttyAMA0` 독점 소유가 해제된 뒤 조회만
+수행합니다. `/proc/tty/driver/ttyAMA`의 프레임·overrun 카운터와
+`vcgencmd get_throttled`는 해당 부팅 이후의 기록이므로, 재부팅 전 전원 저하를
+배제하는 근거로 쓰지 않습니다. 정지 상태의 조회 성공도 이동 중 통신·전원 안정성이나
+실제 조립 성공을 대신하지 않습니다. 서비스 재시작 검증과 Pi 재부팅 검증은 구분합니다.

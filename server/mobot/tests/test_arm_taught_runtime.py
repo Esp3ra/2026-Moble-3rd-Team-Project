@@ -274,6 +274,135 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.driver.controller.step_context['kind'], 'wait')
         self.assertEqual([args[0] for name, args in self.writes() if name == 'set_gripper_value'], [25])
         self.assertEqual([e['kind'] for e in self.events()], ['DEVICE_FAILED'])
+        self.assertEqual(self.arm.command(cmd['command_id'])['error']['message'], 'ARM 실행을 종료합니다.')
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0], 'ARM 실행을 종료합니다.')
+
+    def assert_idle_shutdown_is_durable(self, callback):
+        with patch.object(self.driver, 'health', side_effect=callback):
+            self.arm.run()
+        self.assertFalse(self.arm.fault)
+        self.assertFalse(self.arm.online)
+        self.assertEqual(self.arm.db.execute('SELECT count(*) FROM recovery').fetchone()[0], 0)
+        self.assertEqual(self.events(), [])
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_SHUTDOWN'").fetchone()
+        self.assertEqual(json.loads(row['detail']), dict(graceful=True, pending_commands=0))
+        self.assertFalse(any(name in ('send_angles', 'send_coords', 'set_gripper_value', 'focus_servo', 'release_servo')
+                             for name, _ in self.writes()))
+        restarted_sdk = Sdk()
+        restarted_driver = TaughtDriver(self.config, self.profile, sdk=restarted_sdk)
+        restarted = ArmAdapter(self.config, restarted_driver, self.profile)
+        try:
+            self.assertFalse(restarted.fault)
+            restarted_driver.connect()
+            self.assertFalse(any(name in ('send_angles', 'send_coords', 'set_gripper_value')
+                                 for name, _ in restarted_sdk.calls))
+        finally:
+            restarted_driver.close()
+            restarted.close()
+
+    def test_idle_shutdown_during_gate_does_not_poison_next_service_boot(self):
+        def shutdown_during_health():
+            self.arm.stop.set()
+            self.arm.gate()
+        self.assert_idle_shutdown_is_durable(shutdown_during_health)
+
+    def test_idle_shutdown_between_checks_records_audit_without_recovery(self):
+        self.assert_idle_shutdown_is_durable(self.arm.stop.set)
+
+    def assert_pending_shutdown_requires_recovery(self, state):
+        self.connect()
+        command = self.command()
+        self.arm.submit(command, self.arm.boot)
+        with self.arm.transaction() as db:
+            db.execute('UPDATE commands SET state=? WHERE command_id=?', (state, command['command_id']))
+        self.arm.stop.set()
+        self.arm.run()
+        result = self.arm.command(command['command_id'])
+        self.assertEqual(result['state'], 'UNKNOWN')
+        self.assertEqual(result['error']['message'], 'ARM 실행을 종료합니다.')
+        self.assertTrue(self.arm.fault)
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0], 'ARM 실행을 종료합니다.')
+        self.assertEqual([event['kind'] for event in self.events()], ['DEVICE_FAILED'])
+        self.assertFalse(any(name in ('send_angles', 'send_coords', 'set_gripper_value') for name, _ in self.writes()))
+        restarted = ArmAdapter(self.config, TaughtDriver(self.config, self.profile, sdk=Sdk()), self.profile)
+        try:
+            self.assertTrue(restarted.fault)
+            self.assertEqual(restarted.command(command['command_id'])['state'], 'UNKNOWN')
+        finally:
+            restarted.close()
+
+    def test_shutdown_before_accepted_command_executes_retains_unknown_result(self):
+        self.assert_pending_shutdown_requires_recovery('ACCEPTED')
+
+    def test_shutdown_with_running_journal_command_requires_reconciliation(self):
+        self.assert_pending_shutdown_requires_recovery('RUNNING')
+
+    def test_health_failure_racing_shutdown_is_not_reclassified_as_idle_exit(self):
+        def failing_health():
+            self.arm.stop.set()
+            raise RuntimeError('FAKE get_angles health failure')
+        with patch.object(self.driver, 'health', side_effect=failing_health):
+            self.arm.run()
+        self.assertTrue(self.arm.fault)
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0],
+                         'FAKE get_angles health failure')
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_SHUTDOWN'").fetchone()
+        self.assertFalse(json.loads(row['detail'])['graceful'])
+
+    def test_shutdown_after_execution_fault_preserves_original_failure(self):
+        self.connect()
+        command = self.command()
+        self.arm.submit(command, self.arm.boot)
+        def failing_route(_):
+            self.arm.stop.set()
+            raise RuntimeError('FAKE route read failure')
+        with patch.object(self.driver, 'execute_steps', side_effect=failing_route):
+            self.arm.run()
+        self.assertTrue(self.arm.fault)
+        self.assertEqual(self.arm.command(command['command_id'])['state'], 'UNKNOWN')
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0], 'FAKE route read failure')
+        self.assertEqual([event['kind'] for event in self.events()], ['DEVICE_FAILED'])
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_SHUTDOWN'").fetchone()
+        self.assertFalse(json.loads(row['detail'])['graceful'])
+
+    def test_stop_request_rejects_new_command_before_serial_owner_exits(self):
+        self.connect()
+        command = self.command()
+        self.arm.stop.set()
+        with self.assertRaises(Fault) as raised:
+            self.arm.submit(command, self.arm.boot)
+        self.assertEqual(raised.exception.body['code'], 'DEVICE_UNAVAILABLE')
+        self.assertEqual(self.arm.db.execute('SELECT count(*) FROM commands').fetchone()[0], 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_idle_close_failure_is_durable_and_not_a_graceful_shutdown(self):
+        with patch.object(self.driver, 'health', side_effect=self.arm.stop.set), \
+                patch.object(self.driver, 'close', side_effect=RuntimeError('FAKE stop reply missing')):
+            self.arm.run()
+        self.assertTrue(self.arm.fault)
+        self.assertFalse(self.arm.online)
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0], 'FAKE stop reply missing')
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_SHUTDOWN'").fetchone()
+        self.assertFalse(json.loads(row['detail'])['graceful'])
+        self.assertEqual(self.arm.db.execute("SELECT count(*) FROM audit WHERE kind='SERVICE_CLOSE_FAILED'").fetchone()[0], 1)
+        restarted = ArmAdapter(self.config, TaughtDriver(self.config, self.profile, sdk=Sdk()), self.profile)
+        try:
+            self.assertTrue(restarted.fault)
+        finally:
+            restarted.close()
+
+    def test_close_failure_preserves_original_health_failure_reason(self):
+        def failing_health():
+            self.arm.stop.set()
+            raise RuntimeError('FAKE original read failure')
+        with patch.object(self.driver, 'health', side_effect=failing_health), \
+                patch.object(self.driver, 'close', side_effect=RuntimeError('FAKE close failure')):
+            self.arm.run()
+        self.assertEqual(self.arm.db.execute('SELECT reason FROM recovery').fetchone()[0], 'FAKE original read failure')
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_CLOSE_FAILED'").fetchone()
+        self.assertEqual(json.loads(row['detail']), dict(message='FAKE close failure', recovery_reason='FAKE original read failure'))
+        row = self.arm.db.execute("SELECT detail FROM audit WHERE kind='SERVICE_SHUTDOWN'").fetchone()
+        self.assertFalse(json.loads(row['detail'])['graceful'])
 
     def test_restart_marks_accepted_command_unknown_without_replay(self):
         self.connect()

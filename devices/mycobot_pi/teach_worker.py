@@ -38,6 +38,23 @@ POSITION_DIAGNOSTICS_TIMEOUT_SECONDS = 15.0
 GRIP_ARM_CHANGE_LIMIT_DEG = 2.0
 
 
+def read_response_diagnostic(value):
+    """Bounded numeric-only preview: never stringify unexpected SDK objects."""
+    def scalar(item):
+        if item is None or type(item) is bool:
+            return item
+        if type(item) in (int, float):
+            if type(item) is float and not math.isfinite(item):
+                return 'NaN' if math.isnan(item) else 'Infinity' if item > 0 else '-Infinity'
+            return item if abs(item) <= 1e12 else '<out of range>'
+        return '<not recorded>'
+
+    kind = type(value)
+    return dict(response_type=kind.__name__[:80],
+                response_length=len(value) if kind in (list, tuple, dict, str, bytes, bytearray) else None,
+                response_preview=[scalar(item) for item in value[:8]] if kind in (list, tuple) else scalar(value))
+
+
 class Cancelled(RuntimeError):
     pass
 
@@ -108,16 +125,23 @@ class TeachController:
         return result
 
     def read(self, method, valid, *args, deadline=None):
-        for _ in range(2):
+        for attempt in range(1, 3):
             self.checkpoint(deadline)
+            started = self.clock()
             try:
                 value = self.call(method, *args)
             except (OSError, TimeoutError) as exc:
-                self.record('read_miss', method=method, message=str(exc))
+                self.record('read_miss', method=method, reason='exception', message=str(exc),
+                            attempt=attempt, elapsed_ms=round((self.clock()-started)*1000, 3),
+                            step_context=deepcopy(self.step_context))
             else:
+                elapsed_ms = round((self.clock()-started)*1000, 3)
                 self.checkpoint(deadline)
                 if valid(value):
                     return value
+                self.record('read_miss', method=method, reason='invalid_result', attempt=attempt,
+                            elapsed_ms=elapsed_ms, step_context=deepcopy(self.step_context),
+                            **read_response_diagnostic(value))
             self.checkpoint(deadline)
         raise RuntimeError('상태 응답 확인 실패: '+method)
 
