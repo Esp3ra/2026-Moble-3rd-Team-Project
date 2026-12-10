@@ -13,6 +13,12 @@ from .assembly import Assembly, Profile, SLOTS
 ARM_MOTIONS = ('ASSEMBLE', contracts.REWORK_ACTION)
 
 
+class ShutdownRequested(Fault):
+    """A service stop request, distinct from a concurrent device failure."""
+    def __init__(self):
+        super().__init__(503, 'RECONCILE_REQUIRED', 'ARM 실행을 종료합니다.')
+
+
 class ArmAdapter:
     def __init__(self, config, driver, profile):
         self.config, self.driver = config, driver
@@ -106,6 +112,7 @@ class ArmAdapter:
             if previous:
                 require(previous['body'] == dump(data), '동일 명령 ID의 내용이 다릅니다.', 409, 'CONFLICT')
                 return self.result(previous)
+            require(not self.stop.is_set(), 'ARM 실행을 종료합니다.', 503, 'DEVICE_UNAVAILABLE', 'OPERATOR')
             require(self.online, '로봇 연결과 좌표 기준을 확인하세요.', 503, 'DEVICE_UNAVAILABLE', 'OPERATOR')
             pending = db.execute("SELECT body FROM commands WHERE state IN ('ACCEPTED','RUNNING')").fetchall()
             commands = [json.loads(row[0]) for row in pending]
@@ -201,7 +208,8 @@ class ArmAdapter:
     def _gate(self):
         resumed = False
         while True:
-            require(not self.stop.is_set(), 'ARM 실행을 종료합니다.', 503, 'RECONCILE_REQUIRED')
+            if self.stop.is_set():
+                raise ShutdownRequested()
             if self.active:
                 require(self.last_controller is not None and time.monotonic()-self.last_controller <= self.config['controller_timeout_seconds'], '제어 서버 통신이 끊겼습니다.', 503, 'RECONCILE_REQUIRED')
             with self.lock:
@@ -292,9 +300,27 @@ class ArmAdapter:
         self.worker = threading.Thread(target=self.run, name='arm-serial-owner', daemon=True)
         self.worker.start()
 
+    def _record_shutdown(self):
+        self.online = False
+        with self.transaction() as db:
+            pending = db.execute("SELECT body FROM commands WHERE state IN ('ACCEPTED','RUNNING')").fetchall()
+            recovery = db.execute('SELECT reason FROM recovery WHERE id=1').fetchone()
+            if pending or self.active:
+                self.fault = True
+                reason = recovery['reason'] if recovery else str(ShutdownRequested())
+                db.execute('INSERT OR IGNORE INTO recovery VALUES(1,?)', (reason,))
+                for row in pending:
+                    self._fail(db, json.loads(row['body']), reason)
+            elif recovery:
+                self.fault = True
+            db.execute('INSERT INTO audit(command_id,kind,detail,recorded_at) VALUES(?,?,?,?)',
+                       (self.active['command_id'] if self.active else None, 'SERVICE_SHUTDOWN',
+                        dump(dict(graceful=not self.fault, pending_commands=len(pending))), now()))
+
     def run(self):
         try:
             if not self.configured() or self.fault: return
+            if self.stop.is_set(): raise ShutdownRequested()
             self.driver.connect()
             self.driver.at(self.profile.data['standby'])
             self.online = True
@@ -307,6 +333,8 @@ class ArmAdapter:
                 if self.fault: break
                 self.driver.health()
                 self.stop.wait(.1)
+        except ShutdownRequested:
+            pass
         except Exception as error:
             self.online, self.fault = False, True
             with self.transaction() as db:
@@ -314,9 +342,19 @@ class ArmAdapter:
                 for row in db.execute("SELECT body FROM commands WHERE state IN ('ACCEPTED','RUNNING')").fetchall():
                     self._fail(db, json.loads(row[0]), str(error))
         finally:
-            try: self.driver.close()
-            except Exception: pass
             self.online = False
+            try: self.driver.close()
+            except Exception as error:
+                self.fault = True
+                with self.transaction() as db:
+                    previous = db.execute('SELECT reason FROM recovery WHERE id=1').fetchone()
+                    reason = previous['reason'] if previous else str(error)
+                    db.execute('INSERT OR IGNORE INTO recovery VALUES(1,?)', (reason,))
+                    for row in db.execute("SELECT body FROM commands WHERE state IN ('ACCEPTED','RUNNING')").fetchall():
+                        self._fail(db, json.loads(row['body']), reason)
+                    db.execute('INSERT INTO audit(command_id,kind,detail,recorded_at) VALUES(NULL,?,?,?)',
+                               ('SERVICE_CLOSE_FAILED', dump(dict(message=str(error), recovery_reason=reason)), now()))
+            if self.stop.is_set(): self._record_shutdown()
 
     def close(self):
         self.stop.set()
