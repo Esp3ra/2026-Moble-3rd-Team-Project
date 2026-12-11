@@ -238,8 +238,10 @@ class InspectorTests(unittest.TestCase):
         with self.assertRaises(InspectorError):
             self.inspect(inspector)
 
-    def test_preview_uses_the_same_regions_and_frame_as_the_csharp_job(self):
-        runner = FakeRunner()
+    def test_preview_uses_detected_boxes_from_the_displayed_frame(self):
+        box = [0.15, 0.22, 0.28, 0.35]
+        runner = FakeRunner(detections=[[{"box":box, "part_id":"H2", "score":0.91},
+                                         {"box":box, "part_id":"L1", "score":0.2}]])
         inspector = self.make(runner)
         preview = Mock()
         result = inspector.inspect_product(
@@ -247,7 +249,8 @@ class InspectorTests(unittest.TestCase):
             frame_id="cam1-frame", captured_at=now(), qr_read="PALLET-01", spec=SPEC, preview=preview,
         )
         self.assertIs(preview.call_args.args[0], self.frame)
-        self.assertEqual(preview.call_args.args[1], runner.calls[0]["regions"])
+        self.assertEqual(preview.call_args.args[1], [(box, "H2", False)])
+        self.assertEqual(runner.calls[0]["regions"], REGIONS)
         self.assertEqual(result["left"]["observed_id"], "L3")
         contracts.vision(result)
 
@@ -313,17 +316,19 @@ class EmptyReferenceTests(unittest.TestCase):
         path = write_empty(self.folder) if empty else self.folder / "empty.jpg"
         return CSharpInspector(self.exe, self.folder / "yolo-regions.json", 90, 15, runner=runner, empty_path=path)
 
-    def inspect(self, inspector, frames=None):
+    def inspect(self, inspector, frames=None, preview=None):
         frames = self.frames if frames is None else frames
         result = inspector.inspect_product(cycle_id=str(uuid4()), inspection_id=str(uuid4()), frame=frames[0],
                                            frame_id="cam1-frame", captured_at=now(), qr_read="PALLET-01", spec=SPEC,
-                                           extra_frames=frames[1:])
+                                           extra_frames=frames[1:], preview=preview)
         contracts.vision(result)
         return result
 
     def test_three_distinct_frames_and_empty_photo_confirm_missing(self):
         runner = FakeRunner({"head": seen("H2"), "left": MISSING, "right": seen("R1")})
-        result = self.inspect(self.make(runner))
+        preview = Mock()
+        result = self.inspect(self.make(runner), preview=preview)
+        preview.assert_called_once_with(self.frames[0], [(REGIONS[1], "MISSING L", True)])
         call = runner.calls[0]
         self.assertEqual((call["photos"], call["distinct"], call["empty"]), (3, 3, True))
         self.assertEqual(call["arguments"][-4:-2], ["--rotate", "90"])
@@ -371,7 +376,9 @@ class EmptyReferenceTests(unittest.TestCase):
 
     def test_occluded_or_uncertain_slot_stays_unknown(self):
         runner = FakeRunner({"head": seen("H2"), "left": UNKNOWN, "right": seen("R1")})
-        result = self.inspect(self.make(runner))
+        preview = Mock()
+        result = self.inspect(self.make(runner), preview=preview)
+        preview.assert_not_called()
         self.assertTrue(runner.calls[0]["empty"])
         self.assertEqual(result["left"], UNKNOWN)
         self.assertEqual(contracts.inspect_result(result, SPEC, "PALLET-01", 3)[0], "INDETERMINATE")
@@ -544,10 +551,10 @@ class BackgroundTaskTests(unittest.TestCase):
         ready = np.zeros((480, 640, 3), dtype=np.uint8)
 
         def work(preview):
-            preview(ready, REGIONS, None, "preview")
+            preview(ready, [(REGIONS[0], "H1", False)], None, "preview")
             before.set()
             release.wait(3)
-            preview(ready, REGIONS, None, "stale")
+            preview(ready, [(REGIONS[0], "H1", False)], None, "stale")
 
         self.assertIs(vision.run_inspection("old-job", work), INSPECTION_PENDING)
         future = vision.inspection_task[1]
@@ -762,11 +769,11 @@ class GatedInspector:
             call.release.set()
         self.calls.append(call)
         if preview is not None:
-            preview(frame, REGIONS)
+            preview(frame, [(REGIONS[0], "H1", False)])
         call.started.set()
         call.release.wait()
         if preview is not None and self.retry_preview_when_released:
-            preview(frame, REGIONS)
+            preview(frame, [(REGIONS[0], "H1", False)])
             call.preview_retried.set()
             call.finish.wait()
         observations = {slot: seen(spec[key]) for slot, key in
@@ -985,6 +992,38 @@ class PauseResumeInspectionTests(unittest.TestCase):
         self.assert_no_verdict_or_transfer()
         self.finish_after_resume(inspection_id, before)
         self.assertIn(before.image_ref, self.released)
+
+    def test_pickup_dispatch_replaces_inspection_preview_with_live_cam3(self):
+        vision = self.engine.vision
+        vision.config["camera_indices"] = {"cam1": 0, "cam3": 0}
+        _, inspection = self.start_inspection_before_pause()
+        inspection.release.set()
+        self.engine.vision.inspection_task[1].result(timeout=3)
+        self.tick()  # persists the PASS and queues the pickup without dispatching it
+        rows, pickups, _ = self.db()
+        self.assertEqual(json.loads(rows[0]["body"])["verdict"], "PASS")
+        self.assertEqual(pickups, 1)
+        self.assertGreater(vision.inspection_preview_until, self.clock.value)
+        self.frame("LIVE_BEFORE_PICKUP")
+
+        def jpeg(camera):
+            return self.client.get(f"/api/v1/cameras/{camera}/frame", headers=self.auth).data
+
+        raw = jpeg("CAM1")
+        self.assertNotEqual(jpeg("CAM3"), raw)
+        line = self.engine.clients["LINE"]
+        real_submit = line.submit
+        observed = []
+
+        def submit(command, boot):
+            if command["action"] == "MOVE_TO_PICKUP":
+                observed.append(jpeg("CAM3"))
+            return real_submit(command, boot)
+
+        with patch.object(line, "submit", side_effect=submit):
+            self.tick()
+        self.assertEqual(observed, [raw])
+        self.assertEqual(jpeg("CAM3"), raw)
 
 
 if __name__ == "__main__":

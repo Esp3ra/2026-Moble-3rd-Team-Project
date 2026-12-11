@@ -34,10 +34,10 @@ def draw_scene(parts=PARTS):
 
 
 class InspectorTests(unittest.TestCase):
-    def check(self, inspector, frame):
+    def check(self, inspector, frame, preview=None):
         result = inspector.inspect_product(
             cycle_id=str(uuid4()), inspection_id=str(uuid4()), frame=frame,
-            frame_id="frame", captured_at=now(), qr_read="PALLET-01",
+            frame_id="frame", captured_at=now(), qr_read="PALLET-01", preview=preview,
         )
         contracts.vision(result)
         return result
@@ -61,11 +61,15 @@ class InspectorTests(unittest.TestCase):
         detector.detect.side_effect = [PARTS, (), PARTS[:1] + PARTS[2:], PARTS[:1] + PARTS[2:]]
         reference, empty = draw_scene(), draw_scene(())
         inspector = AutomaticInspector(detector, reference, empty)
-        missing = self.check(inspector, draw_scene(PARTS[:1] + PARTS[2:]))
+        preview = Mock()
+        missing = self.check(inspector, draw_scene(PARTS[:1] + PARTS[2:]), preview)
         self.assertEqual(missing["left"]["observation"], "MISSING")
+        self.assertEqual([(label, is_missing) for _, label, is_missing in preview.call_args.args[1]],
+                         [("H1", False), ("R3", False), ("MISSING L", True)])
         obscured = reference.copy()
         PARTS[1].box.crop(obscured)[:] = (170, 170, 170)
-        self.assertEqual(self.check(inspector, obscured)["left"]["observation"], "UNKNOWN")
+        self.assertEqual(self.check(inspector, obscured, preview)["left"]["observation"], "UNKNOWN")
+        self.assertFalse(any(is_missing for _, _, is_missing in preview.call_args.args[1]))
         unaligned = self.check(inspector, np.zeros_like(reference))
         self.assertTrue(all(unaligned[slot]["observation"] == "UNKNOWN" for slot in ("head", "left", "right")))
 
@@ -112,25 +116,32 @@ class InspectorTests(unittest.TestCase):
             self.assertTrue(vision.inspection_ready())
             raw_jpeg, stamp = vision.jpeg("cam3")
 
-            def detect_with_preview(image):
-                annotated, preview_stamp = vision.jpeg("cam3")
-                self.assertEqual(preview_stamp, stamp)
-                self.assertEqual(vision.jpeg("cam1"), (raw_jpeg, stamp))
-                self.assertNotEqual(annotated, raw_jpeg)
-                raw_view = cv2.imdecode(np.frombuffer(annotated, dtype=np.uint8), cv2.IMREAD_COLOR)
-                self.assertEqual(raw_view.shape, frame.shape)
-                preview = cv2.rotate(raw_view, cv2.ROTATE_90_CLOCKWISE)
-                for box in inspector.regions.values():
-                    blue, green, red = preview[box.y1, int(box.center[0])]
-                    self.assertGreater(min(green, red), 180)
-                    self.assertLess(blue, 110)
-                return PARTS
-
-            detector.detect.side_effect = detect_with_preview
+            detector.detect.return_value = PARTS
+            started = time.monotonic()
             with patch.object(vision.qr, "read_now", return_value={"pallet_id": "PALLET-01"}) as read:
                 result = vision.run_inspection("job", lambda preview: vision.inspect_product(
                     str(uuid4()), str(uuid4()), SPEC, "PALLET-01", sample, publish_preview=preview))
-            self.assertEqual(vision.jpeg("cam3"), (raw_jpeg, stamp))
+            finished = time.monotonic()
+            # A viewer that first polls after inference still sees the inspected frame.
+            annotated, preview_stamp = vision.jpeg("cam3")
+            self.assertEqual(preview_stamp, stamp)
+            raw_view = cv2.imdecode(np.frombuffer(annotated, dtype=np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(raw_view.shape, frame.shape)
+            preview = cv2.rotate(raw_view, cv2.ROTATE_90_CLOCKWISE)
+            for hit in PARTS:
+                blue, green, red = preview[hit.box.y2-1, int(hit.box.center[0])]
+                self.assertGreater(green, 185)
+                self.assertGreater(red, 105)
+                self.assertLess(blue, 110)
+            self.assertEqual(vision.jpeg("cam1"), (raw_jpeg, stamp))
+            expiry = vision.inspection_preview_until
+            self.assertLessEqual(started + 5, expiry)
+            self.assertLessEqual(expiry, finished + 5)
+            with patch("factory_v1.vision.time.monotonic", return_value=expiry - 0.01):
+                self.assertEqual(vision.jpeg("cam3"), (annotated, stamp))
+            with patch("factory_v1.vision.time.monotonic", return_value=expiry):
+                vision.frames["cam3"] = (expiry, *sample)
+                self.assertEqual(vision.jpeg("cam3"), (raw_jpeg, stamp))
             self.assertEqual(vision.inspection_image(result["image_ref"]), raw_jpeg)
             self.assertIs(read.call_args.args[0][0], frame)
             np.testing.assert_array_equal(detector.detect.call_args.args[0], upright)

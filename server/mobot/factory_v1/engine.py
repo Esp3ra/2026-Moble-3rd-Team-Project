@@ -614,6 +614,9 @@ class Engine:
                             if changed and row['action']==contracts.REWORK_ACTION:self.reserve_rework_part(db,row)
                         if not changed:continue
                         submitting_rework=row['action']==contracts.REWORK_ACTION
+                        if row['device_id']=='LINE' and row['action']=='MOVE_TO_PICKUP':
+                            # Stop serving the stationary inspection frame before the belt can move.
+                            self.vision.invalidate_inspection_preview()
                         response=client.submit({k:row[k] for k in ('command_id','device_id','cycle_id','action')}|{'params':json.loads(row['params'])},row['expected_boot_id'])
                         submitting_rework=False
                     else:response=client.command(row['command_id'])

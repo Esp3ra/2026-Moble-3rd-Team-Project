@@ -250,12 +250,10 @@ class AutomaticInspector:
         observations = {slot: observation("UNKNOWN") for slot in SLOT_NAMES}
         if aligned is not None:
             height, width = frame.shape[:2]
-            if preview is not None:
-                preview(frame, [(box.x1 / width, box.y1 / height, box.x2 / width, box.y2 / height)
-                                for box in aligned.values()], self.rotation)
+            detections = self.detector.detect(frame)
             matches = {slot: [] for slot in SLOT_NAMES}
             ambiguous = set()
-            for hit in self.detector.detect(frame):
+            for hit in detections:
                 slots = [slot for slot, box in aligned.items() if box.contains(hit.box.center)]
                 if len(slots) == 1:
                     matches[slots[0]].append(hit)
@@ -273,6 +271,15 @@ class AutomaticInspector:
                     delta = distance(patch, self.empty[slot])
                     if delta <= EMPTY_DISTANCE_LIMIT and 2 * delta < distance(patch, self.present[slot]):
                         observations[slot] = observation("MISSING")
+            if preview is not None:
+                annotated = [(hit.box, hit.code, False) for hit in detections if hit.score >= SEEN_THRESHOLD]
+                annotated.extend((aligned[slot], f"MISSING {prefix}", True) for slot, prefix in SLOT_NAMES.items()
+                                 if observations[slot]["observation"] == "MISSING")
+                if annotated:
+                    preview(frame, [
+                        ((box.x1 / width, box.y1 / height, box.x2 / width, box.y2 / height), label, missing)
+                        for box, label, missing in annotated
+                    ], self.rotation)
         return {
             "cycle_id": cycle_id, "inspection_id": inspection_id, "frame_id": frame_id,
             "captured_at": captured_at, "image_ref": uuid4().hex, "qr_read": qr_read,

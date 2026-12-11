@@ -9,6 +9,7 @@ from .qr_roi import QrRoi
 
 INSPECTION_PENDING=object()
 INSPECTION_FRAMES=3
+INSPECTION_PREVIEW_SECONDS=5.0
 SERVER_ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -27,6 +28,7 @@ class PcVision:
         self.inspection_engine=self.config.get('inspection_engine','PYTHON')
         self.inspection_worker=None;self.inspection_task=None
         self.inspection_preview_owner=None;self.inspection_preview=None
+        self.inspection_preview_until=None
         if not self.simulation and self.inspection_camera=='cam1' and self.config.get('vision_profile_approved') is True:
             try:
                 folder=self.qr.path.parent/'assembly-vision'
@@ -93,7 +95,10 @@ class PcVision:
         with self.jpeg_locks[camera]:
             if camera=='cam3':
                 with self.lock:
-                    if self.inspection_preview is not None:return self.inspection_preview
+                    if self.inspection_preview is not None:
+                        if self.inspection_preview_until is None or time.monotonic()<self.inspection_preview_until:
+                            return self.inspection_preview
+                        self.inspection_preview=self.inspection_preview_until=None
             frame,frame_id,captured=self.frame_data(camera)
             if frame is None:return None,None
             cached=self.jpeg_cache.get(camera)
@@ -232,8 +237,8 @@ class PcVision:
                 extra=dict(spec=specification) if self.inspection_engine=='CSHARP' else {}
                 indices=self.config.get('camera_indices',{})
                 if publish_preview is not None and 'cam1' in indices and indices['cam1']==indices.get('cam3'):
-                    def preview(image,regions,rotation=None):
-                        publish_preview(image,regions,rotation,captured)
+                    def preview(image,detections,rotation=None):
+                        publish_preview(image,detections,rotation,captured)
                     extra['preview']=preview
                 if self.inspection_engine=='CSHARP' and self.inspection_worker is not None:
                     # Three distinct CAM1 frames of the same IR1 stop; the first one stays the inspection record.
@@ -247,24 +252,41 @@ class PcVision:
         return data
 
     def _run_with_preview(self,owner,work):
-        def publish(frame,regions,rotation,captured):
+        def publish(frame,detections,rotation,captured):
             with self.lock:
                 if self.inspection_preview_owner is not owner:return
-            height,width=frame.shape[:2]
             try:
-                preview=frame.copy()
+                # Draw text in the upright CAM3 view, then return a raw-orientation JPEG.
+                transform={
+                    None:cv2.ROTATE_90_CLOCKWISE,
+                    cv2.ROTATE_90_CLOCKWISE:None,
+                    cv2.ROTATE_180:cv2.ROTATE_90_COUNTERCLOCKWISE,
+                    cv2.ROTATE_90_COUNTERCLOCKWISE:cv2.ROTATE_180,
+                }[rotation]
+                preview=frame.copy() if transform is None else cv2.rotate(frame,transform)
+                height,width=preview.shape[:2]
                 thickness=max(2,round(min(height,width)/300))
-                for left,top,right,bottom in regions:
+                for (left,top,right,bottom),label,missing in detections:
+                    color=(45,45,236) if missing else (40,235,170)
+                    if transform==cv2.ROTATE_90_CLOCKWISE:
+                        left,top,right,bottom=1-bottom,left,1-top,right
+                    elif transform==cv2.ROTATE_90_COUNTERCLOCKWISE:
+                        left,top,right,bottom=top,1-right,bottom,1-left
+                    elif transform==cv2.ROTATE_180:
+                        left,top,right,bottom=1-right,1-bottom,1-left,1-top
                     x1,y1=max(0,round(left*width)),max(0,round(top*height))
                     x2,y2=min(width-1,round(right*width)-1),min(height-1,round(bottom*height)-1)
                     if x1<=x2 and y1<=y2:
-                        cv2.rectangle(preview,(x1,y1),(x2,y2),(30,230,255),thickness)
-                inverse_rotation={
-                    cv2.ROTATE_90_CLOCKWISE:cv2.ROTATE_90_COUNTERCLOCKWISE,
-                    cv2.ROTATE_180:cv2.ROTATE_180,
-                    cv2.ROTATE_90_COUNTERCLOCKWISE:cv2.ROTATE_90_CLOCKWISE,
-                }.get(rotation)
-                if inverse_rotation is not None:preview=cv2.rotate(preview,inverse_rotation)
+                        cv2.rectangle(preview,(x1,y1),(x2,y2),color,thickness)
+                        scale=max(.55,min(height,width)/1450)
+                        (label_width,label_height),baseline=cv2.getTextSize(label,cv2.FONT_HERSHEY_SIMPLEX,scale,2)
+                        label_x=max(0,min(x1,width-label_width-8))
+                        label_y=max(label_height+4,min(y1-5,height-baseline-4))
+                        cv2.rectangle(preview,(label_x,label_y-label_height-4),
+                                      (label_x+label_width+8,label_y+baseline+2),color,cv2.FILLED)
+                        ink=(255,255,255) if missing else (20,20,20)
+                        cv2.putText(preview,label,(label_x+4,label_y),cv2.FONT_HERSHEY_SIMPLEX,scale,ink,2,cv2.LINE_AA)
+                preview=cv2.rotate(preview,cv2.ROTATE_90_COUNTERCLOCKWISE)
                 ok,encoded=cv2.imencode('.jpg',preview)
             except cv2.error:
                 self.app.logger.warning('CAM3 inspection preview could not be encoded',exc_info=True)
@@ -273,12 +295,21 @@ class PcVision:
                 with self.lock:
                     if self.inspection_preview_owner is owner:
                         self.inspection_preview=(encoded.tobytes(),captured)
+        completed=False
         try:
-            return work(publish)
+            result=work(publish)
+            completed=result is not None
+            return result
         finally:
             with self.lock:
                 if self.inspection_preview_owner is owner:
-                    self.inspection_preview_owner=self.inspection_preview=None
+                    self.inspection_preview_owner=None
+                    if completed and self.inspection_preview is not None:
+                        # Keep the inspected frame visible briefly even when inference
+                        # completes between two requests from the dashboard.
+                        self.inspection_preview_until=time.monotonic()+INSPECTION_PREVIEW_SECONDS
+                    else:
+                        self.inspection_preview=self.inspection_preview_until=None
 
     def run_inspection(self,key,work):
         """Runs work with a transient preview, inline or once on the C# worker.
@@ -288,12 +319,14 @@ class PcVision:
         so a result started before a pause is never returned for a later attempt.
         """
         if self.inspection_worker is None:
-            with self.lock:self.inspection_preview_owner=owner=object()
+            with self.lock:
+                self.inspection_preview=self.inspection_preview_until=None
+                self.inspection_preview_owner=owner=object()
             return self._run_with_preview(owner,work)
         with self.lock:
             task=self.inspection_task
             if task is None or task[0]!=key:
-                self.inspection_preview=None
+                self.inspection_preview=self.inspection_preview_until=None
                 self.inspection_preview_owner=owner=object()
                 self._drop_task(task)
                 self.inspection_task=(key,self.inspection_worker.submit(self._run_with_preview,owner,work))
@@ -306,6 +339,7 @@ class PcVision:
         """Hide the CAM3 preview and revoke publication by the current worker."""
         with self.lock:
             self.inspection_preview_owner=self.inspection_preview=None
+            self.inspection_preview_until=None
 
     def discard_inspection(self):
         """Forgets running or finished background work, e.g. when the plant leaves RUNNING."""
