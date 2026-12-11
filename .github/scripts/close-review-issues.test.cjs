@@ -10,18 +10,30 @@ function issue(number, pr = 7, labels = ['pr-review']) {
   return { number, state: 'open', labels, body: `### 관련 PR\n\nhttps://github.com/${repository}/pull/${pr}\n\n### 문제와 병합할 수 없는 이유\n\n문제 설명` };
 }
 
-function fixture({ merged = true, base = 'Alpha', issues = [], eventName = 'pull_request_target', inputs } = {}) {
+function fixture({ merged = true, base = 'Alpha', issues = [], eventName = 'pull_request', inputs,
+  action = 'closed', headRepository = repository, apiMerged = merged, apiHeadRepository = headRepository,
+  apiNumber = 7, readError = null } = {}) {
   const writes = [];
-  const pr = { number: 7, merged, base: { ref: base, repo: { full_name: repository } }, html_url: `https://github.com/${repository}/pull/7` };
+  const reads = [];
+  const pr = { number: 7, merged, base: { ref: base, repo: { full_name: repository } },
+    head: { repo: { full_name: headRepository } }, html_url: `https://github.com/${repository}/pull/7` };
   const github = {
     rest: {
-      pulls: { get: async () => ({ data: pr }) },
-      issues: { listForRepo() {}, createComment: async value => writes.push(['comment', value]), update: async value => writes.push(['update', value]) },
+      pulls: { get: async value => {
+        reads.push(value);
+        if (readError) throw readError;
+        return { data: { ...pr, number: apiNumber, merged: apiMerged, head: { repo: { full_name: apiHeadRepository } } } };
+      } },
+      issues: { listForRepo() {}, createComment: async value => writes.push(['comment', value]), update: async value => {
+        writes.push(['update', value]);
+        const item = issues.find(candidate => candidate.number === value.issue_number);
+        if (item) item.state = value.state;
+      } },
     },
     paginate: async () => issues,
   };
-  const context = { eventName, repo: { owner: 'Esp3ra', repo: '2026-Moble-3rd-Team-Project' }, payload: { action: 'closed', pull_request: pr, inputs } };
-  return { github, context, core: { info() {} }, writes };
+  const context = { eventName, repo: { owner: 'Esp3ra', repo: '2026-Moble-3rd-Team-Project' }, payload: { action, pull_request: pr, inputs } };
+  return { github, context, core: { info() {} }, writes, reads };
 }
 
 test('form is valid YAML-compatible JSON with the automatic-close field and label', () => {
@@ -50,12 +62,13 @@ test('never match other PRs, ordinary issues, closed issues or PR objects', () =
   }
 });
 
-test('closed without merge and normal PR events never close issues', async () => {
-  for (const options of [{ merged: false }, { eventName: 'pull_request' }]) {
+test('closed without merge, forks and unrelated events never close issues', async () => {
+  for (const options of [{ merged: false }, { action: 'opened' }, { eventName: 'pull_request_target' }, { headRepository: 'someone/fork' }]) {
     const input = fixture({ ...options, issues: [issue(1)] });
     const result = await run(input);
     assert.equal(result.closed, 0);
     assert.equal(input.writes.length, 0);
+    assert.equal(input.reads.length, 0);
   }
 });
 
@@ -85,5 +98,35 @@ test('manual completion requires explicit dry_run=false and valid inputs', async
 test('unsupported target branches cannot change issues', async () => {
   const input = fixture({ base: 'feature/someone-task', issues: [issue(1)] });
   await assert.rejects(() => run(input), /managed branch/);
+  assert.equal(input.writes.length, 0);
+});
+
+test('automatic merge reloads the current PR and ignores stale merged events', async () => {
+  const input = fixture({ apiMerged: false, issues: [issue(1)] });
+  assert.equal((await run(input)).closed, 0);
+  assert.deepEqual(input.reads, [{ owner: 'Esp3ra', repo: '2026-Moble-3rd-Team-Project', pull_number: 7 }]);
+  assert.equal(input.writes.length, 0);
+});
+
+test('API failures, mismatched PRs and foreign heads fail before writes', async () => {
+  for (const options of [{ readError: new Error('API unavailable') }, { apiNumber: 8 }, { apiHeadRepository: 'someone/fork' }]) {
+    const input = fixture({ ...options, issues: [issue(1)] });
+    await assert.rejects(() => run(input));
+    assert.equal(input.writes.length, 0);
+  }
+});
+
+test('a repeated completed run does not comment on or update closed issues', async () => {
+  const input = fixture({ issues: [issue(1), issue(2, 8), issue(3, 7, ['bug'])] });
+  assert.equal((await run(input)).closed, 1);
+  const firstWrites = input.writes.length;
+  assert.equal((await run(input)).closed, 0);
+  assert.equal(input.writes.length, firstWrites);
+});
+
+test('manual completion cannot close issues for a fork merge', async () => {
+  const input = fixture({ eventName: 'workflow_dispatch', inputs: { pull_request_number: '7', dry_run: 'false' },
+    apiHeadRepository: 'someone/fork', issues: [issue(1)] });
+  await assert.rejects(() => run(input), /come from this repository/);
   assert.equal(input.writes.length, 0);
 });
