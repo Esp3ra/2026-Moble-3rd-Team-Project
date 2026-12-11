@@ -11,12 +11,14 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import struct
 import tempfile
 from uuid import uuid4
 
 
 READONLY_ROLLBACK = 776
 JOURNAL_MAGIC = bytes.fromhex('d9d505f920a163d7')
+JOURNAL_HEADER = struct.Struct('>8s5I')
 SCOPES = ('PRODUCTION', 'SIMULATION')
 
 
@@ -122,6 +124,92 @@ def _copy_private(source, destination):
         os.fsync(dst.fileno())
 
 
+def _validate_pending_segment(stream, database, size, sector, page_size, pages):
+    """A pending segment must be last and its pages cannot have spilled to disk."""
+    start = stream.tell()
+    for boundary in range(start, size, sector):
+        stream.seek(boundary)
+        header = stream.read(JOURNAL_HEADER.size)
+        if header.startswith(JOURNAL_MAGIC):
+            raise DatabaseRecoveryError('미완료 journal 구간 뒤에 추가 헤더가 있습니다.')
+        if len(header) == JOURNAL_HEADER.size and header[:12] == bytes(12):
+            if JOURNAL_HEADER.unpack(header)[3:] == (pages, sector, page_size):
+                raise DatabaseRecoveryError('미완료 journal 구간이 여러 개 있습니다.')
+    stream.seek(start)
+    # A crash can leave the last record only partly written. Compare complete
+    # page images to catch a synced header whose first 12 bytes were erased.
+    while stream.tell() + page_size + 8 <= size:
+        number = int.from_bytes(stream.read(4), 'big')
+        if not 1 <= number <= pages:
+            raise DatabaseRecoveryError('미완료 journal 구간의 페이지 번호가 올바르지 않습니다.')
+        database.seek((number - 1) * page_size)
+        if stream.read(page_size) != database.read(page_size):
+            raise DatabaseRecoveryError('미완료 journal 구간의 페이지가 이미 DB에 반영됐습니다.')
+        stream.seek(4, os.SEEK_CUR)
+
+
+def _validate_journal_records(path):
+    """Check synced segments before SQLite can silently stop a partial playback.
+
+    Format: https://www.sqlite.org/fileformat2.html#the_rollback_journal
+    """
+    journal = Path(str(path) + '-journal')
+    with path.open('rb') as database:
+        database.seek(16)
+        page_size = int.from_bytes(database.read(2), 'big')
+    if page_size == 1:
+        page_size = 65536
+    if not 512 <= page_size <= 65536 or page_size & (page_size - 1):
+        raise DatabaseRecoveryError('SQLite 페이지 크기가 올바르지 않습니다.')
+
+    seen = set()
+    geometry = None
+    offset = 0
+    record_size = page_size + 8
+    with journal.open('rb') as stream, path.open('rb') as database:
+        size = os.fstat(stream.fileno()).st_size
+        while offset < size:
+            stream.seek(offset)
+            header = stream.read(JOURNAL_HEADER.size)
+            if len(header) != JOURNAL_HEADER.size:
+                raise DatabaseRecoveryError('journal 구간 헤더가 잘렸습니다.')
+            magic, count, seed, pages, sector, declared_size = JOURNAL_HEADER.unpack(header)
+            pending = offset > 0 and header[:12] == bytes(12)
+            if (not pending and magic != JOURNAL_MAGIC) or declared_size not in (0, page_size):
+                raise DatabaseRecoveryError('journal 구간의 헤더 또는 페이지 크기가 올바르지 않습니다.')
+            if not 32 <= sector <= 65536 or sector & (sector - 1) or offset + sector > size:
+                raise DatabaseRecoveryError('journal 구간의 섹터 크기가 올바르지 않습니다.')
+            if geometry is None:
+                geometry = (pages, sector)
+            elif geometry != (pages, sector):
+                raise DatabaseRecoveryError('journal 구간 사이에 DB 크기 또는 섹터 크기가 다릅니다.')
+            stream.seek(offset + sector)
+            if pending:
+                _validate_pending_segment(stream, database, size, sector, page_size, pages)
+                return
+            remaining = size - offset - sector
+            if count == 0xffffffff:
+                if offset or remaining % record_size:
+                    raise DatabaseRecoveryError('journal 끝까지의 레코드 수를 확인할 수 없습니다.')
+                count = remaining // record_size
+            if count * record_size > remaining:
+                raise DatabaseRecoveryError('journal에 선언된 페이지 레코드가 잘렸습니다.')
+            for _ in range(count):
+                record = stream.read(record_size)
+                if len(record) != record_size:
+                    raise DatabaseRecoveryError('journal 페이지 레코드를 끝까지 읽지 못했습니다.')
+                number = int.from_bytes(record[:4], 'big')
+                if not 1 <= number <= pages or number == 0x40000000 // page_size + 1 or number in seen:
+                    raise DatabaseRecoveryError('journal 페이지 번호가 잘못되었거나 중복됩니다.')
+                seen.add(number)
+                # SQLite pager_cksum samples every 200th byte from the page end.
+                page = memoryview(record)[4:-4]
+                checksum = (seed + sum(page[-200::-200])) & 0xffffffff
+                if checksum != int.from_bytes(record[-4:], 'big'):
+                    raise DatabaseRecoveryError('journal 페이지 레코드 체크섬이 일치하지 않습니다.')
+            offset = ((stream.tell() + sector - 1) // sector) * sector
+
+
 def _verify_recovery(path, expected_scope):
     with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=0)) as db:
         db.execute('PRAGMA locking_mode=EXCLUSIVE')
@@ -171,6 +259,7 @@ is performed. SQLite owns journal rollback/removal; this tool never unlinks it.
             candidate = Path(directory) / path.name
             for name in before:
                 _copy_private(backup / name, Path(directory) / name)
+            _validate_journal_records(candidate)
             _verify_recovery(candidate, expected_scope)
         # Offline confirmation is a prerequisite. These comparisons only detect
         # changes observed here; they cannot exclude a process starting later.
