@@ -15,8 +15,10 @@ public sealed partial class DashboardViewModel
 
     private HistoryV1? liveInspectionRecovery;
     private HistoryV1? CurrentInspectionRecovery =>
-        plantFresh && Plant is { Stage: "INSPECTING" } plant &&
-        liveInspectionRecovery?.CycleId == plant.CycleId ? liveInspectionRecovery : null;
+        plantFresh && liveInspectionState == LiveInspectionState.Ready &&
+        Plant is { Stage: "INSPECTING" } plant && liveInspection is { } inspection &&
+        inspection.CycleId == plant.CycleId && liveInspectionRecovery?.CycleId == plant.CycleId &&
+        liveInspectionRecovery.InspectionId == inspection.InspectionId ? liveInspectionRecovery : null;
 
     public string OperatingModeLabel => IsConveyorTrial ? "컨베이어 시험" : IsSimulation ? "모의 모드" : "실물 모드";
 
@@ -131,13 +133,7 @@ public sealed partial class DashboardViewModel
             {
                 if (liveInspection is { } last && last.CycleId == Plant.CycleId)
                 {
-                    var verdict = last.Verdict switch
-                    {
-                        "PASS" => "합격",
-                        "PART_MISSING" => "부품 누락",
-                        "MISMATCH" => "부품 불일치",
-                        _ => "판정 보류"
-                    };
+                    var verdict = InspectionChoice.DescribeVerdict(last.Verdict, last.Reasons);
                     return $"검사 결과를 갱신하지 못했습니다. 마지막 판정은 ‘{verdict}’입니다. 컨베이어는 정차 상태입니다.";
                 }
                 return "검사 결과를 불러오지 못했습니다. 연결 상태를 확인하세요. 컨베이어는 정차 상태입니다.";
@@ -197,7 +193,7 @@ public sealed partial class DashboardViewModel
             {
                 "PASS" => new("YOLO 검사", "합격", "Passed", time),
                 "PART_MISSING" => new("YOLO 검사", "부품 누락", "Failed", time),
-                "MISMATCH" => new("YOLO 검사", "부품 불일치", "Failed", time),
+                "MISMATCH" => new("YOLO 검사", InspectionChoice.DescribeVerdict(inspection.Verdict, inspection.Reasons), "Failed", time),
                 _ => new("YOLO 검사", "확인 필요", "Review", time)
             };
         }

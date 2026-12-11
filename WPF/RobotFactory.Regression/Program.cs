@@ -36,7 +36,7 @@ static partial class Program
                 }
                 else
                 {
-                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunOrderDetailsRetention();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunSecondReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunOrderDetailsRetention();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunSecondReviewFixes();await RunThirdReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
                 }
                 Console.WriteLine(args is ["--cameras-inspection"]
                     ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."

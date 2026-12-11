@@ -195,10 +195,14 @@ static partial class Program
         public string? RoleAccount;
         public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory, HideFirstInspection, FailFirstInspection;
         public string OrderStatus = "COMPLETED";
+        public string LatestVerdict = "PASS";
+        public List<string> LatestReasons = [];
         public Guid? ActiveCycle;
         public HttpStatusCode PhotoResponse = HttpStatusCode.OK;
         public int PhotoReads;
         public TaskCompletionSource? HoldFirstPhoto;
+        public TaskCompletionSource? HoldFirstMetadata;
+        public bool TimeoutFirstMetadata, MetadataWaiting;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -214,7 +218,7 @@ static partial class Program
                 var events = new List<HistoryV1>
                 {
                     new(secondRecord.ToString(), Order.ToString(), Cycle.ToString(), null, Second.ToString(),
-                        RecordedAt.AddSeconds(1), "INSPECTING", "INSPECTION_PASS", "재검사 통과"),
+                        RecordedAt.AddSeconds(1), "INSPECTING", "INSPECTION_" + LatestVerdict, "재검사 통과"),
                     new(firstRecord.ToString(), Order.ToString(), Cycle.ToString(), null, First.ToString(),
                         RecordedAt, "INSPECTING", "INSPECTION_PART_MISSING", "초회 부품 누락")
                 };
@@ -231,12 +235,19 @@ static partial class Program
                 var archive = first ? FirstArchive : SecondArchive;
                 var noImage = !first && SecondHasNoImage;
                 var hasArchive = !noImage && archive != DeletedArchive;
+                if (!path.EndsWith("/image") && first && HoldFirstMetadata is { } metadata)
+                {
+                    MetadataWaiting = true;
+                    await metadata.Task.WaitAsync(ct);
+                }
+                if (!path.EndsWith("/image") && first && TimeoutFirstMetadata)
+                    throw new TaskCanceledException("older inspection timeout");
                 if (!path.EndsWith("/image") && first && FailFirstInspection)
                     return new(HttpStatusCode.ServiceUnavailable);
                 if (!path.EndsWith("/image"))
                     return Json(new InspectionV1(Order.ToString(), id.ToString(),
                         !first && RejectSecondIdentity ? Guid.NewGuid().ToString() : Cycle.ToString(), "P-2",
-                        first ? "PART_MISSING" : "PASS", first ? ["PART_MISSING"] : [], first ? null : 3,
+                        first ? "PART_MISSING" : LatestVerdict, first ? ["PART_MISSING"] : LatestReasons, first ? null : 3,
                         noImage ? null : RecordedAt, null, noImage ? null : $"frame-{id}",
                         hasArchive ? archive.ToString() : null, first ? 1 : 2,
                         first ? null : First.ToString(), first ? null : Rework.ToString()));

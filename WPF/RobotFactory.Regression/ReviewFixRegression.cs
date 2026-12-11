@@ -154,6 +154,9 @@ static partial class Program
         private readonly Guid order = Guid.NewGuid(), pending = Guid.NewGuid(), failed = Guid.NewGuid(), passed = Guid.NewGuid();
         public readonly Guid SecondFailed = Guid.NewGuid();
         public Guid LastInspection;
+        public string? CustomVerdict;
+        public List<string> CustomReasons = [];
+        public bool HoldSecondInspection;
         public int InspectionGets;
         public Guid Cycle = Guid.NewGuid();
         public bool PendingOrder, Pass, FailInspection, FailHistory, ReworkPending, SecondAttempt, ReworkHold;
@@ -182,7 +185,10 @@ static partial class Program
                 if (ReworkPending) rows.Add(RowHistory(failed, "REWORK_REQUESTED", 1));
                 rows.Add(RowHistory(!ReworkPending && Pass ? passed : failed,
                     !ReworkPending && Pass ? "INSPECTION_PASS" : "INSPECTION_PART_MISSING", 0));
+                if (CustomVerdict is not null)
+                    rows = rows.Select(row => row with { Kind = "INSPECTION_" + CustomVerdict }).ToList();
                 if (ReworkHold) rows.Add(RowHistory(failed, "INSPECTION_QR_UNREADABLE", 1));
+                if (HoldSecondInspection) rows.Add(RowHistory(SecondFailed, "INSPECTION_QR_UNREADABLE", 3));
                 payload = new HistoryPageV1(rows, null);
             }
             if (path.StartsWith("/api/v1/inspections/"))
@@ -191,7 +197,7 @@ static partial class Program
                 if (FailInspection) return new(HttpStatusCode.ServiceUnavailable);
                 LastInspection = Guid.Parse(path.Split('/').Last());
                 payload = new InspectionV1(order.ToString(), LastInspection.ToString(), Cycle.ToString(),
-                    "P-1", LastInspection == passed ? "PASS" : "PART_MISSING", [], null, now, null, null);
+                    "P-1", CustomVerdict ?? (LastInspection == passed ? "PASS" : "PART_MISSING"), CustomReasons, null, now, null, null);
             }
             return payload is null ? await fallback.SendAsync(request, ct) : new(HttpStatusCode.OK)
             { Content = new StringContent(JsonSerializer.Serialize(payload, FactoryApiClient.Json), Encoding.UTF8, "application/json") };
