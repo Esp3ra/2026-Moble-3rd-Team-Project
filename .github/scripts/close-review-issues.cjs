@@ -30,7 +30,7 @@ function matchesReviewIssue(issue, prNumber, repository) {
 async function run({ github, context, core }) {
   const { owner, repo } = context.repo;
   const repository = `${owner}/${repo}`;
-  let pr;
+  let prNumber;
   let dryRun = false;
   if (context.eventName === 'workflow_dispatch') {
     const input = String(context.payload.inputs?.pull_request_number || '');
@@ -38,21 +38,30 @@ async function run({ github, context, core }) {
     const dryInput = String(context.payload.inputs?.dry_run ?? 'true');
     if (!['true', 'false'].includes(dryInput)) throw new Error('dry_run must be true or false.');
     dryRun = dryInput === 'true';
-    ({ data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: Number(input) }));
-  } else if (context.eventName === 'pull_request_target' && context.payload.action === 'closed') {
-    pr = context.payload.pull_request;
+    prNumber = Number(input);
+  } else if (context.eventName === 'pull_request' && context.payload.action === 'closed') {
+    const eventPr = context.payload.pull_request;
+    if (eventPr?.merged !== true || eventPr.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) {
+      core.info('Not a same-repository merge; no issues changed.');
+      return { matched: 0, closed: 0, dryRun };
+    }
+    prNumber = eventPr.number;
   } else {
     core.info('No supported merge event; no issues changed.');
     return { matched: 0, closed: 0 };
   }
-  if (!pr?.merged) {
+  if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error('Invalid PR number.');
+  // Reconcile the event with current server state before any Issue write.
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+  if (pr?.number !== prNumber) throw new Error('The PR response does not match the requested PR.');
+  if (pr.merged !== true) {
     core.info('PR is not merged; review issues stay open.');
     return { matched: 0, closed: 0, dryRun };
   }
-  if (!TARGET_BRANCHES.has(pr.base?.ref) || pr.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) {
-    throw new Error('The merged PR must target a managed branch in this repository.');
+  if (!TARGET_BRANCHES.has(pr.base?.ref) || pr.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()
+    || pr.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) {
+    throw new Error('The merged PR must come from this repository and target a managed branch in this repository.');
   }
-  if (!Number.isSafeInteger(pr.number) || pr.number < 1) throw new Error('Invalid PR number.');
   const issues = await github.paginate(github.rest.issues.listForRepo, {
     owner, repo, state: 'open', labels: REVIEW_LABEL, per_page: 100,
   });
