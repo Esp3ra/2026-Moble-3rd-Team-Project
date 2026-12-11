@@ -4,12 +4,13 @@ const assembly=document.querySelector('#assembly');
 const dialog=document.querySelector('#summary-dialog');
 const summary=document.querySelector('#summary');
 const submit=document.querySelector('#submit-order');
+const edit=dialog.querySelector('.dialog-edit');
 const review=form.querySelector('.review');
 const reset=document.querySelector('#reset-order');
 const status=document.querySelector('#submission-status');
 const slotCount=document.querySelector('#slot-count');
 const fields=['head','left','right'];
-let catalog,requestId,requestBody,received=false;
+let catalog,requestId,requestBody,received=false,activeSubmission;
 const uuid=()=>{
  if(crypto.randomUUID)return crypto.randomUUID();
  const a=crypto.getRandomValues(new Uint8Array(16));a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;
@@ -31,7 +32,7 @@ function update(){
   assembly.querySelector(`[data-mount="${slot}"]`).setAttribute('href',input?`#${input.dataset.symbol}`:slot==='head'?'#empty-head':'#empty-arm');}
  slotCount.textContent=`${count} / 3 장착`;review.disabled=count!==3||!available();reset.disabled=false;
 }
-async function loadCatalog(){
+async function loadCatalog(reportError=true){
  try{const response=await fetch('/api/v1/catalog');const data=await response.json();if(!response.ok)throw new Error(data.message);
   catalog=data;
   for(const input of form.querySelectorAll('input[type="radio"]')){
@@ -41,32 +42,37 @@ async function loadCatalog(){
    let label=input.parentElement.querySelector('.stock-count');if(!label){label=document.createElement('small');label.className='stock-count';input.parentElement.append(label);}
    label.textContent=units===0?' 품절':` 재고 ${units}${arm?' (좌우 공용)':''}`;
   }update();
- }catch(error){catalog=null;review.disabled=true;status.textContent='재고 조회 실패 · '+error.message;}
+ }catch(error){catalog=null;review.disabled=true;if(reportError)status.textContent='재고 조회 실패 · '+error.message;}
 }
 form.addEventListener('change',update);
 reset.addEventListener('click',event=>{event.preventDefault();form.reset();requestId=requestBody=undefined;update();});
 form.addEventListener('submit',event=>{
- event.preventDefault();if(!form.reportValidity()||!available())return;
+ event.preventDefault();if(activeSubmission||received||!form.reportValidity()||!available())return;
  const rows=[...['company','phone','address','payment_method'].map(key=>[key,new FormData(form).get(key)]),...fields.map(key=>[key,choice(key).value])];
  summary.replaceChildren(...rows.map(([key,value])=>{const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=({company:'회사명',phone:'연락처',address:'주소',payment_method:'결제 방식',head:'머리',left:'왼팔',right:'오른팔'})[key];dd.textContent=({card:'카드',transfer:'계좌이체'})[value]||value;row.append(dt,dd);return row;}));
- dialog.showModal();
+ status.textContent='';dialog.showModal();
 });
 submit.addEventListener('click',async()=>{
+ if(activeSubmission||received)return;
  const raw=Object.fromEntries(new FormData(form));
  const order={company:raw.company.trim(),phone:raw.phone.trim(),address:raw.address.trim(),payment_method:raw.payment_method,
   spec:{target_head_id:raw.head,target_arm_l_id:raw.left,target_arm_r_id:raw.right}};
  const serialized=JSON.stringify(order);if(serialized!==requestBody){requestBody=serialized;requestId=uuid();}
- submit.disabled=true;
+ const submission={};activeSubmission=submission;submit.disabled=true;edit.disabled=true;
  try{const response=await fetch('/api/v1/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...order,request_id:requestId})});
   const result=await response.json();if(!response.ok)throw new Error(result.message||'접수 실패');
   status.textContent=`접수 완료. 주문번호: ${result.order_id} · ${result.target_station}번 ${hubLabel(result.target_station)}. 주문번호를 보관하세요.`;
-  document.querySelector('#lookup-order-id').value=result.order_id;received=true;await loadCatalog();
+  document.querySelector('#lookup-order-id').value=result.order_id;received=true;
  }catch(error){status.textContent=error.message+' · 응답이 불명확하면 같은 요청으로 다시 확인하세요.';}
- finally{submit.disabled=received;}
+ finally{if(activeSubmission===submission){activeSubmission=undefined;submit.disabled=received;edit.disabled=false;}}
+ // Stock refresh must not own the next order's submission lock or result message.
+ if(received)void loadCatalog(false);
 });
+dialog.addEventListener('cancel',event=>{if(activeSubmission)event.preventDefault();});
+dialog.querySelector('form').addEventListener('submit',event=>{if(activeSubmission)event.preventDefault();});
 dialog.addEventListener('close',()=>{if(received){form.reset();requestId=requestBody=undefined;received=false;update();}submit.disabled=false;});
 dialog.addEventListener('click',event=>{
- if(event.target!==dialog||submit.disabled&&!received)return;
+ if(event.target!==dialog||activeSubmission)return;
  const bounds=dialog.getBoundingClientRect();
  if(event.clientX<bounds.left||event.clientX>bounds.right||
     event.clientY<bounds.top||event.clientY>bounds.bottom)dialog.close();
