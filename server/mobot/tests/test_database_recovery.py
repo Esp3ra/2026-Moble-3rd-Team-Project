@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,80 @@ class DatabaseRecoveryTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual((backups[0] / self.path.name).read_bytes(), before[''])
         self.assertEqual((backups[0] / (self.path.name + '-journal')).read_bytes(), before['-journal'])
+
+    def test_damaged_synced_records_never_reach_original_recovery(self):
+        self.make_db()
+        self.crash()
+        journal = Path(str(self.path) + '-journal')
+        data = journal.read_bytes()
+        count, _, _, sector, page = struct.unpack_from('>5I', data, 8)
+        self.assertGreater(count, 1)
+        first_end = sector + page + 8
+        second = ((sector + count * (page + 8) + sector - 1) // sector) * sector
+        self.assertEqual(data[second:second + 8], recovery.JOURNAL_MAGIC)
+        for failure, damaged in (
+            ('truncated', data[:first_end]),
+            ('first checksum', self.flip_byte(data, first_end - 1)),
+            ('later checksum', self.flip_byte(data, second + first_end - 1)),
+            ('later header', self.flip_byte(data, second)),
+            ('hidden segment', data[:second] + bytes(12) + data[second + 12:]),
+            ('duplicate page', data[:first_end] + data[sector:sector + 4] + data[first_end + 4:]),
+        ):
+            with self.subTest(failure=failure):
+                journal.write_bytes(damaged)
+                before = self.raw_state()
+                with patch.object(recovery, '_verify_recovery', wraps=recovery._verify_recovery) as verify:
+                    with self.assertRaisesRegex(recovery.DatabaseRecoveryError, 'journal'):
+                        self.recover()
+                    verify.assert_not_called()
+                self.assertEqual(self.raw_state(), before)
+        backups = list((self.path.parent / 'sqlite-recovery-backups').iterdir())
+        self.assertEqual(len(backups), 6)
+        for backup in backups:
+            self.assertEqual(json.loads((backup / 'manifest.json').read_text())['state'], 'BACKED_UP')
+
+    @staticmethod
+    def flip_byte(data, index):
+        damaged = bytearray(data)
+        damaged[index] ^= 1
+        return damaged
+
+    def test_unfinished_final_segment_is_not_a_synced_record(self):
+        self.make_db()
+        self.crash()
+        journal = Path(str(self.path) + '-journal')
+        data = journal.read_bytes()
+        sector, page = struct.unpack_from('>II', data, 20)
+        offset = 0
+        while data[offset:offset + 8] == recovery.JOURNAL_MAGIC:
+            count = int.from_bytes(data[offset + 8:offset + 12], 'big')
+            offset += sector + count * (page + 8)
+            offset = ((offset + sector - 1) // sector) * sector
+        self.assertGreater(offset, 0)
+        # Simulate a crash while writing the last, not-yet-synced record.
+        journal.write_bytes(data[:offset] + bytes(12) + data[12:sector] + b'partial page')
+        self.recover()
+        self.assert_committed_data()
+
+    def test_erased_synced_header_cannot_hide_pages_already_written_to_db(self):
+        self.make_db()
+        self.crash()
+        journal = Path(str(self.path) + '-journal')
+        data = journal.read_bytes()
+        count, _, _, sector, page = struct.unpack_from('>5I', data, 8)
+        second = ((sector + count * (page + 8) + sector - 1) // sector) * sector
+        count = int.from_bytes(data[second + 8:second + 12], 'big')
+        self.assertGreater(count, 0)
+        end = second + sector + count * (page + 8)
+        erased = data[:second] + bytes(12) + data[second + 12:end]
+        pending = bytes(12) + data[12:sector]
+        for tail in (b'', bytes(-end % sector) + pending):
+            with self.subTest(extra_header=bool(tail)):
+                journal.write_bytes(erased + tail)
+                before = self.raw_state()
+                with self.assertRaisesRegex(recovery.DatabaseRecoveryError, '미완료 journal'):
+                    self.recover()
+                self.assertEqual(self.raw_state(), before)
 
     def test_legacy_scope_is_production_not_an_implicit_simulation(self):
         self.make_db(None)
