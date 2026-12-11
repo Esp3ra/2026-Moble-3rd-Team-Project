@@ -65,6 +65,12 @@ submit.addEventListener('click',async()=>{
  finally{submit.disabled=received;}
 });
 dialog.addEventListener('close',()=>{if(received){form.reset();requestId=requestBody=undefined;received=false;update();}submit.disabled=false;});
+dialog.addEventListener('click',event=>{
+ if(event.target!==dialog||submit.disabled&&!received)return;
+ const bounds=dialog.getBoundingClientRect();
+ if(event.clientX<bounds.left||event.clientX>bounds.right||
+    event.clientY<bounds.top||event.clientY>bounds.bottom)dialog.close();
+});
 const lookupForm=document.querySelector('#lookup-form'),lookupResult=document.querySelector('#lookup-result'),cancel=document.querySelector('#cancel-own-order');
 let lookedUp,cancelRequest;
 const progress={RECEIVED:'접수',IN_PRODUCTION:'제작 중',INSPECTING:'검사 중',SHIPPING:'배송 중',HUB_ARRIVED:'허브 도착'};
