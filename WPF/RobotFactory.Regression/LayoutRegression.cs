@@ -48,10 +48,10 @@ static partial class Program
             var popup = Window.GetWindow(tabs)!;
             view.ShowManagementWindow();
             Check(ReferenceEquals(popup, Window.GetWindow(tabs)), "repeated manager open reuses the same live controls/window");
-            Check(tabs.Items.Count == 5 && host.Child is null, "five management tabs move into their own window");
-            tabs.SelectedIndex = 4;
+            Check(tabs.Items.Count == 2 && host.Child is null, "only stock and settlement tabs move into their own window");
+            tabs.SelectedIndex = 1;
             popup.UpdateLayout();
-            var settlementButtons=Descendants<Button>((DependencyObject)((TabItem)tabs.Items[4]).Content).ToArray();
+            var settlementButtons=Descendants<Button>((DependencyObject)((TabItem)tabs.Items[1]).Content).ToArray();
             Check(settlementButtons.Single(button=>Equals(button.Content,"실적 조회")).IsEnabled &&
                 !settlementButtons.Single(button=>Equals(button.Content,"조회 결과를 PDF로 저장")).IsEnabled,
                 "authenticated super-admin may query; export requires a successful result");
@@ -82,6 +82,7 @@ static partial class Program
         finally { model.Stop(); }
 
         await CheckDashboardWindowLifetime();
+        await CheckOperatorRetryControls();
 
         // Optional offline render: no window is shown and no real server is used.
         if (Environment.GetEnvironmentVariable("MOBOT_UI_CAPTURE_DIR") is { Length: > 0 } output)
@@ -109,6 +110,19 @@ static partial class Program
                 bitmap.Render(surface);
                 var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 using var file = File.Create(Path.Combine(output, "operator-offline.png")); encoder.Save(file);
+                foreach (var (label, width, height, dpi) in new[] {
+                    ("minimum", 1024, 640, 96.0), ("150-percent", 1920, 1040, 144.0) })
+                {
+                    var size = new Size(width * 96.0 / dpi, height * 96.0 / dpi);
+                    surface.Measure(size); surface.Arrange(new Rect(size)); surface.UpdateLayout();
+                    var scaled = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
+                    var backdrop = new DrawingVisual();
+                    using (var drawing = backdrop.RenderOpen())
+                        drawing.DrawRectangle(shell.Background, null, new Rect(size));
+                    scaled.Render(backdrop); scaled.Render(surface);
+                    var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(scaled));
+                    using var capture = File.Create(Path.Combine(output, $"operator-{label}.png")); png.Save(capture);
+                }
                 shell.Close();
             }
             finally { screenModel.Stop(); }
@@ -132,7 +146,6 @@ static partial class Program
             T Find<T>(string name) where T : FrameworkElement => (T)view.FindName(name);
             void Click(string name) => Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var preview = Find<Grid>("QrPreview");
-            var newPassword = Find<PasswordBox>("NewPassword");
             var historyPanel = Find<Border>("OrderHistoryPanel");
             var historyList = Find<ListBox>("HistoryList");
             var copy = Find<Button>("CopyHistoryIds");
@@ -180,23 +193,15 @@ static partial class Program
 
             view.ShowManagementWindow();
             var management = Window.GetWindow(Find<TabControl>("ManagementTabs"))!;
-            Click("OpenQrRoi");
-            var roi = owner.OwnedWindows.OfType<Window>().Single(window => window.Content is QrRoiView);
-            Click("OpenQrRoi");
-            Check(owner.OwnedWindows.OfType<Window>().Count(window => window.Content is QrRoiView) == 1 &&
-                ReferenceEquals(((FrameworkElement)roi.Content).DataContext, qr), "QR preview and popup share one viewer");
-            roi.Close();
-            Check(qr.CanSetRoi && ReferenceEquals(preview.DataContext, qr), "closing the QR popup keeps the visible preview running");
-            Click("OpenQrRoi");
-            roi = owner.OwnedWindows.OfType<Window>().Single(window => window.Content is QrRoiView);
-
-            newPassword.Password = "unsaved-test-value";
+            Check(view.FindName("OpenQrRoi") is null && view.FindName("NewPassword") is null,
+                "removed ROI and account controls have no dashboard entry points");
+            Check(ReferenceEquals(preview.DataContext, qr), "the inline QR preview remains active without a popup");
             model.ClearSession();
-            Check(!management.IsVisible && !reopenedHistory.IsVisible && !roi.IsVisible && roi.Content is null &&
+            Check(!management.IsVisible && !reopenedHistory.IsVisible &&
                 preview.DataContext is null && !qr.CanSetRoi && model.Cam1 is null,
                 "local logout teardown closes the windows and disposes the camera viewer");
-            Check(newPassword.Password.Length == 0 && !model.IsSuperAdmin,
-                "local logout clears the unsaved password field and the cached admin role");
+            Check(!model.IsSuperAdmin,
+                "local logout clears the cached admin role");
             Check(wire.Inner.Posts == posts && wire.ReconcilePosts.Count == 0, "opening and closing windows produces no writes");
 
             model = NewSession();
@@ -208,18 +213,52 @@ static partial class Program
             Check(!ReferenceEquals(qr, secondQr), "a new session has its own live camera viewer");
             Click("OpenOrderHistory");
             view.ShowManagementWindow();
-            Click("OpenQrRoi");
-            newPassword.Password = "unsaved-test-value";
             wire.Inner.Fail = "plant";
             wire.Inner.Unauthorized = true;
             await revoked.RefreshAsync();
             await Until(() => revoked.AdminToken == "");
             Check(owner.OwnedWindows.Count == 0 && preview.DataContext is null && !secondQr.CanSetRoi &&
                 wire.Inner.Posts == posts, "mock HTTP 401 closes all panels and cancels camera polling");
-            Check(newPassword.Password.Length == 0 && !revoked.IsSuperAdmin,
-                "mock HTTP 401 clears the unsaved password field and the cached admin role");
+            Check(!revoked.IsSuperAdmin,
+                "mock HTTP 401 clears the cached admin role");
         }
         finally { owner.Close(); }
+    }
+
+    private static async Task CheckOperatorRetryControls()
+    {
+        using var wire = new MockServer { CycleId = Guid.NewGuid().ToString(), State = "RUNNING",
+            Stage = "WAIT_FEED_QR", FeedState = "READING", QrTicketState = "COMPLETED" };
+        using var http = new HttpClient(wire);
+        var model = new DashboardViewModel(new FactoryApiClient(http))
+            { AdminToken = "test-only", CameraTabVisible = false };
+        var screen = CreateManagementView(model);
+        try
+        {
+            await model.StartAsync();
+            screen.Measure(new Size(2000, 950));
+            screen.Arrange(new Rect(0, 0, 2000, 950));
+            screen.UpdateLayout();
+            var retry = (Button)screen.FindName("RetryQrFailure");
+            Check(retry.Visibility == Visibility.Collapsed && wire.QrPosts.Count == 0,
+                "normal QR reading has no manual retry control and sends no recovery writes");
+            wire.FeedState = "UNREADABLE";
+            await model.RefreshAsync();
+            Check(retry.Visibility == Visibility.Visible && retry.IsEnabled,
+                "unreadable QR exposes the single guarded recovery action");
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => wire.QrPosts.Count == 1 && model.CanReadQr);
+            Check(wire.QrActions.Single() == "READ_QR", "the consolidated action requests a new read after unreadable QR");
+            wire.FeedState = "SAVE_FAILED";
+            await model.RefreshAsync();
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => wire.QrPosts.Count == 2 && model.CanSaveQr);
+            Check(wire.QrActions.Last() == "SAVE_BINDING", "save failure preserves the decoded QR and only retries binding");
+            model.ClearSession();
+            Check(retry.Visibility == Visibility.Collapsed && !retry.IsEnabled,
+                "logout removes and disables QR recovery");
+        }
+        finally { model.Stop(); }
     }
 
     private static void CheckControlBounds(FrameworkElement control, FrameworkElement surface)
@@ -276,6 +315,10 @@ static partial class Program
                 for (var index = 2; index < bounds.Length - 1; index++)
                     Check(bounds[index].Right <= bounds[index + 1].Left + 1, "dashboard columns remain in order without overlap");
                 CheckControlBounds((Button)dashboard.FindName("OpenOrderHistory"), surface);
+                CheckControlBounds((Button)dashboard.FindName("AcceptOrderButton"), surface);
+                CheckControlBounds((Button)dashboard.FindName("CancelOrderButton"), surface);
+                Check(Equals(((Button)dashboard.FindName("CancelOrderButton")).Content, "주문 취소"),
+                    "cancellation uses the order label while the existing eligibility guard remains bound");
                 CheckControlBounds((Button)shell.FindName("GlobalPauseButton"), surface);
             }
             var camera = (FrameworkElement)dashboard.FindName("CameraGrid");

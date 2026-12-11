@@ -13,7 +13,7 @@ public partial class DashboardView
     {
         if (Model?.CanOpenManagement != true) return;
         if (ActivatePanel(managementWindow)) return;
-        managementWindow = OpenPanel(ManagementHost, "관리자 기능 · 검사 / 재고 / 계정 / 현장 확인 / 결산", 1180, 820);
+        managementWindow = OpenPanel(ManagementHost, "관리자 기능 · 재고 / 결산", 1180, 820);
         managementWindow.Closed += (_, _) => managementWindow = null;
         managementWindow.Show();
     }

@@ -14,6 +14,8 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // Each scenario opens and closes its own windows. Only the harness ends the WPF lifetime.
+        var application=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         var dispatcher=Dispatcher.CurrentDispatcher;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         var exit=0;
@@ -23,19 +25,28 @@ static partial class Program
             {
                 if (args is ["--cameras-inspection"])
                     await RunCameraInspection();
+                else if(args is ["--layout"])
+                    await RunLayout();
+                else if(args is ["--stock-selection"])
+                    await RunStockSelection();
                 else if(args is ["--stock-settlement"])
+                {
                     await RunStockSettlement();
+                    await RunSettlementDetails();
+                }
                 else
                 {
-                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunLayout();
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
                 }
                 Console.WriteLine(args is ["--cameras-inspection"]
                     ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."
+                    : args is ["--layout"] ? "WPF regression: layout, window lifecycle and operator controls passed (mock HTTP/JPEG, no hardware)."
+                    : args is ["--stock-selection"] ? "WPF regression: stock selection polling and permission checks passed (mock HTTP, no hardware)."
                     : args is ["--stock-settlement"] ? "WPF regression: stock, pallet return, operations report and PDF checks passed (mock HTTP, no hardware)."
                     : "WPF regression: dashboard, cameras/inspection, QR ROI, video mapping, history, resilience, permissions, stock/settlement and layout passed (mock HTTP/JPEG, no hardware).");
             }
             catch(Exception error){Console.Error.WriteLine(error);exit=1;}
-            finally{dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
+            finally{application.Shutdown(exit);dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);}
         });
         Dispatcher.Run();return exit;
     }
@@ -346,6 +357,7 @@ sealed class MockServer:HttpMessageHandler
     public HttpStatusCode QrGetStatus=HttpStatusCode.OK;
     public HttpStatusCode FailCameraStatus=HttpStatusCode.InternalServerError;
     public List<Guid> QrPosts=[];
+    public List<string> QrActions=[];
     public int QrGets;
     public Guid QrTicketRead;
     public string QrTicketState="RUNNING",QrMismatch="";
@@ -382,6 +394,7 @@ sealed class MockServer:HttpMessageHandler
             {
                 using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
                 var fields=body.RootElement;id=fields.GetProperty("request_id").GetGuid();QrPosts.Add(id);Posts++;
+                QrActions.Add(fields.GetProperty("action").GetString()!);
                 var previous=fields.GetProperty("previous_read_id").GetGuid();
                 QrTicketRead=fields.GetProperty("action").GetString()=="SAVE_BINDING" ? previous : Guid.NewGuid();
                 if(DropQrPostReply)throw new HttpRequestException("Response lost after POST");

@@ -49,29 +49,23 @@ static partial class Program
         try
         {
             await admin.StartAsync();
-            // Six production stock types and a full account page reproduce the review conditions.
+            // Six production stock types exercise the retained management view at small sizes.
             admin.Stock.Clear();
-            foreach (var key in new[] { "HEAD_1", "HEAD_2", "HEAD_3", "ARM_1", "ARM_2", "ARM_3" })
+            foreach (var key in new[] { "H1", "H2", "BODY", "ARM_1", "ARM_2", "ARM_3" })
                 admin.Stock.Add(new(key, 5));
             screen.ShowManagementWindow();
             var tabs = (TabControl)screen.FindName("ManagementTabs");
             var window = Window.GetWindow(tabs)!;
+            Check(tabs.Items.Cast<TabItem>().Select(tab => tab.Header?.ToString()).SequenceEqual(new[] { "재고", "결산" }),
+                "management retains only stock and settlement tabs");
+            Check(screen.FindName("AccountList") is null && screen.FindName("ChangeAccountRole") is null,
+                "removed account actions are not reachable from the operator screen");
             foreach (var size in new[] { new Size(1024, 640), new Size(800, 540), new Size(640, 420) })
             {
                 window.Width = size.Width;
                 window.Height = size.Height;
-                tabs.SelectedIndex = 2;
+                tabs.SelectedIndex = 0;
                 await window.Dispatcher.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.ContextIdle);
-                var list = (ListBox)screen.FindName("AccountList");
-                Check(list.Items.Count == 100 && list.ActualHeight >= 140, $"account list keeps usable height at {size}");
-                Reveal(screen, "AccountsScroll", list, size);
-                list.SelectedIndex = 1;
-                Check(Equals(admin.SelectedAccount, list.SelectedItem), "visible account list retains selection binding");
-                admin.RoleToSet = "SUPER_ADMIN";
-                Check(((Button)screen.FindName("ChangeAccountRole")).IsEnabled, "selected account role action stays enabled");
-                Reveal(screen, "AccountsScroll", (Button)screen.FindName("ChangeAccountRole"), size);
-                tabs.SelectedIndex = 1;
-                window.UpdateLayout();
                 Check(((Button)screen.FindName("RegisterRestock")).IsEnabled, "restock action keeps its existing permission binding");
                 Reveal(screen, "StockScroll", (Button)screen.FindName("RegisterRestock"), size);
             }

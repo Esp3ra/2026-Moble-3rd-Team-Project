@@ -4,6 +4,9 @@ from .common import *
 
 POLICY = 'operations-events-kst-v1'
 KST = timezone(timedelta(hours=9))
+ERROR_KINDS = ('RECOVERY_REQUIRED', 'QR_UNREADABLE', 'QR_SAVE_FAILED',
+               'INSPECTION_PART_MISSING', 'INSPECTION_MISMATCH', 'INSPECTION_INDETERMINATE', 'INSPECTION_UNKNOWN')
+ERROR_HISTORY_LIMIT = 200
 METRICS = (
     ('orders_received', '접수 주문', '건'), ('orders_cancelled', '취소 기록', '건'),
     ('production_started', '생산 시작 회차', '회차'), ('assembly_completed', '조립 동작 완료 회차', '회차'),
@@ -74,6 +77,41 @@ def query(data):
         days = [dict(date=r[0], count=r[1]) for r in db.execute('''SELECT date(created_at,'+9 hours'),COUNT(*)
             FROM V1_ORDERS WHERE julianday(created_at)>=julianday(?) AND julianday(created_at)<julianday(?)
             GROUP BY date(created_at,'+9 hours') ORDER BY 1''', bounds)]
+        # Count a completed cycle once, on its first completion recorded inside this report.
+        assembly_days = dict(db.execute(f'''SELECT date(completed_at,'+9 hours'),COUNT(*) FROM (
+            SELECT MIN(julianday(recorded_at)) completed_at FROM V1_HISTORY WHERE {where}
+            AND kind IN ('ARM_STANDBY_AFTER_ASSEMBLY','ARM_TAUGHT_SEQUENCE_COMPLETED')
+            AND cycle_id IS NOT NULL GROUP BY cycle_id) GROUP BY 1''', bounds))
+        error_filter = ','.join('?' for _ in ERROR_KINDS)
+        error_days = dict(db.execute(f'''SELECT date(recorded_at,'+9 hours'),COUNT(*)
+            FROM V1_HISTORY WHERE {where} AND kind IN ({error_filter}) GROUP BY 1''', (*bounds, *ERROR_KINDS)))
+        order_days = {row['date']: row['count'] for row in days}
+        activity = []
+        day, last_day = start.astimezone(KST).date(), (end-timedelta(microseconds=1)).astimezone(KST).date()
+        while day <= last_day:
+            key = day.isoformat()
+            activity.append(dict(date=key, orders_received=order_days.get(key, 0),
+                                 assembly_completed=assembly_days.get(key, 0), error_events=error_days.get(key, 0)))
+            day += timedelta(days=1)
+        # Keep the snapshot bounded; never export arbitrary extra payloads or customer data.
+        error_history = []
+        for row in db.execute(f'''SELECT h.record_id,h.recorded_at,h.kind,h.stage,h.message,h.cycle_id,
+            h.command_id,h.extra,o.internal_number FROM V1_HISTORY h
+            JOIN V1_ORDERS o ON o.order_id=h.order_id WHERE {where} AND h.kind IN ({error_filter})
+            ORDER BY julianday(h.recorded_at) DESC,h.record_id DESC LIMIT ?''', (*bounds, *ERROR_KINDS, ERROR_HISTORY_LIMIT)):
+            try:
+                extra = json.loads(row['extra'])
+            except (ValueError, TypeError):
+                extra = {}
+            extra = extra if isinstance(extra, dict) else {}
+            error = extra.get('error')
+            error = error if isinstance(error, dict) else {}
+            def short(value, limit):
+                return value[:limit] if isinstance(value, str) else None
+            error_history.append(dict(record_id=row['record_id'], recorded_at=row['recorded_at'], kind=row['kind'],
+                stage=row['stage'], message=row['message'][:400], order_number=row['internal_number'],
+                cycle_id=row['cycle_id'], command_id=row['command_id'],
+                device_id=short(extra.get('device_id'), 32), error_code=short(error.get('code'), 80)))
         legacy_cancelled = db.execute("SELECT COUNT(*) FROM V1_ORDERS o WHERE factory_status='CANCELLED' "
             "AND NOT EXISTS(SELECT 1 FROM V1_HISTORY h WHERE h.order_id=o.order_id AND h.kind='ORDER_CANCELLED')").fetchone()[0]
         result = dict(report_id=uid(), report_kind='OPERATIONS', policy_version=POLICY, timezone='Asia/Seoul',
@@ -81,12 +119,15 @@ def query(data):
                       from_utc=start.isoformat(timespec='milliseconds').replace('+00:00','Z'),
                       to_utc=end.isoformat(timespec='milliseconds').replace('+00:00','Z'), generated_at=now(),
                       metrics=[dict(key=k, label=label, unit=unit, value=totals[k]) for k,label,unit in METRICS],
-                      hubs=hubs, errors=errors, daily_orders=days,
+                      hubs=hubs, errors=errors, daily_orders=days, daily_activity=activity,
+                      error_history=error_history, error_history_total=sum(error_days.values()),
                       notes=['기간은 시작 포함·종료 제외이며 각 접수·처리 기록 시각을 한국시간으로 표시합니다.',
                              '검사는 시도별 집계입니다. 재검사·불합격·합격을 서로 다른 제품 수로 더하지 않습니다.',
                              '조립 동작 완료는 물리적 조립 합격을 뜻하지 않습니다. 장비 결과의 서버 기록 시각 기준입니다.',
                              f'정확한 취소 시각 기록이 없는 과거 주문 {legacy_cancelled}건은 취소 발생 집계에서 제외합니다.',
-                             '판매금액·원가·손익은 집계하지 않습니다.'])
+                             '판매금액·원가·손익은 집계하지 않습니다.',
+                             '날짜별 그래프는 접수 주문(건), 조립 동작 완료(회차), 오류·불합격 기록(건)을 구분해 표시합니다.',
+                             f'오류 상세는 조회 기간의 최신 {ERROR_HISTORY_LIMIT}건까지이며, 분류별 합계와 그래프는 전체 기록을 집계합니다.'])
         db.execute('INSERT INTO V1_OPERATION_REPORTS VALUES(?,?,?,?)',
                    (result['report_id'], g.account['account_id'], result['generated_at'], dump(result)))
         return result

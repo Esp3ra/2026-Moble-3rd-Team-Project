@@ -26,6 +26,8 @@ public sealed class SettlementViewModel(SettlementService service,Func<Uri> serv
     public IReadOnlyList<OperationError> Errors=>report?.Errors ?? [];
     public IReadOnlyList<OperationDay> DailyOrders=>report?.DailyOrders ?? [];
     public string Notes=>string.Join("\n",report?.Notes ?? []);
+    public string PdfContents=>report?.DailyActivity is not {} activity ? "조회 후 PDF를 저장할 수 있습니다. 새 보고서에는 날짜별 그래프와 상세 오류 이력이 포함됩니다." :
+        $"PDF 포함: {(activity.Count>62?"월별 합계":"날짜별")} 실적 그래프 · 오류 상세 {report.ErrorHistory!.Count} / 전체 {report.ErrorHistoryTotal}건 (최신 200건까지)";
     public string Status=>!TryPeriod(out _,out _) ? "시작·종료일을 확인하세요. 최대 366일까지 조회할 수 있습니다." : Dirty ? "기간 변경 · 다시 조회해야 PDF를 저장할 수 있습니다." : status;
     private bool TryPeriod(out DateTimeOffset start,out DateTimeOffset end)
     {
@@ -44,7 +46,7 @@ public sealed class SettlementViewModel(SettlementService service,Func<Uri> serv
     private void Changed([CallerMemberName]string? property=null)
     {
         PropertyChanged?.Invoke(this,new(property));
-        foreach(var name in new[]{nameof(From),nameof(To),nameof(CanQuery),nameof(CanSave),nameof(Status),nameof(Report),nameof(Metrics),nameof(Hubs),nameof(Errors),nameof(DailyOrders),nameof(Notes)})
+        foreach(var name in new[]{nameof(From),nameof(To),nameof(CanQuery),nameof(CanSave),nameof(Status),nameof(Report),nameof(Metrics),nameof(Hubs),nameof(Errors),nameof(DailyOrders),nameof(Notes),nameof(PdfContents)})
             PropertyChanged?.Invoke(this,new(name));
     }
     public void SetPeriod(string period)
@@ -89,7 +91,7 @@ public sealed class SettlementViewModel(SettlementService service,Func<Uri> serv
             await File.WriteAllBytesAsync(temporary,data,ct);
             ct.ThrowIfCancellationRequested();
             if(version!=generation || session!=token() || !allowed() || Dirty)return false;
-            File.Move(temporary,full,overwriteConfirmed);temporary=null;status="PDF 저장 완료 · 조회 당시의 동일 결과";return true;
+            File.Move(temporary,full,overwriteConfirmed);temporary=null;status="PDF 저장 완료 · "+full;return true;
         }
         catch(OperationCanceledException)when(ct.IsCancellationRequested){return false;}
         catch(Exception error)when(error is HttpRequestException or JsonException or IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException){status="PDF 저장 실패 · "+error.Message;if(error is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})expired();return false;}

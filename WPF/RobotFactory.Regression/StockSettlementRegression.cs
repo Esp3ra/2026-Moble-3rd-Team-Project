@@ -26,6 +26,16 @@ static partial class Program
             model.SelectedReturnPallet=model.PalletRows.Single();
             await Until(()=>model.CanConfirmPalletReturn);
             Check(!model.CanRegisterPalletReturn,"selection alone is not physical confirmation");
+            Check(!model.ShowRefreshPalletReturnContext && !model.ShowCheckPalletReturn,
+                "successful initial context read hides both recovery-only actions");
+            var normalReturnView=CreateManagementView(model);
+            normalReturnView.Measure(new Size(2000,1056));
+            normalReturnView.Arrange(new Rect(0,0,2000,1056));
+            await normalReturnView.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.DataBind);
+            normalReturnView.UpdateLayout();
+            Check(((Button)normalReturnView.FindName("RefreshPalletReturnContext")).Visibility==Visibility.Collapsed &&
+                ((Button)normalReturnView.FindName("CheckPalletReturn")).Visibility==Visibility.Collapsed,
+                "normal pallet UI does not show failure recovery buttons");
             model.PalletReturnConfirmed=true;var target=model.GetPalletReturnEntry()!;
             CaptureStockModel(model,"pallet-return-confirm.png","SelectedOrderColumn");
             CaptureStockModel(model,"pallet-return-controls.png","PalletRecoveryPanel");
@@ -99,10 +109,20 @@ static partial class Program
             uncertain.SelectedReturnPallet=uncertain.PalletRows.Single();await Until(()=>uncertain.CanConfirmPalletReturn);
             uncertain.PalletReturnConfirmed=true;var entry=uncertain.GetPalletReturnEntry()!;
             await uncertain.RegisterPalletReturnAsync(entry);
-            Check(uncertain.CanCheckPalletReturn && !uncertain.CanRegisterPalletReturn,"uncertain result blocks another write");
+            Check(uncertain.CanCheckPalletReturn && uncertain.ShowCheckPalletReturn && !uncertain.ShowRefreshPalletReturnContext &&
+                !uncertain.CanRegisterPalletReturn,"uncertain result offers result lookup and blocks another write");
+            var uncertainView=CreateManagementView(uncertain);
+            uncertainView.Measure(new Size(2000,1056));
+            uncertainView.Arrange(new Rect(0,0,2000,1056));
+            await uncertainView.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.DataBind);
+            uncertainView.UpdateLayout();
+            Check(((Button)uncertainView.FindName("CheckPalletReturn")).Visibility==Visibility.Visible &&
+                ((Button)uncertainView.FindName("CheckPalletReturn")).IsEnabled,
+                "uncertain result reveals its GET-only recovery action in the actual UI");
             await uncertain.RegisterPalletReturnAsync(entry);Check(uncertainWire.ReturnPosts==1,"uncertain return is never reposted");
             uncertainWire.FailReturnGet=false;await uncertain.CheckPalletReturnAsync();
-            Check(uncertainWire.ReturnPosts==1 && !uncertain.CanCheckPalletReturn,"manual check resolves receipt with GET only");
+            Check(uncertainWire.ReturnPosts==1 && !uncertain.CanCheckPalletReturn && !uncertain.ShowCheckPalletReturn,
+                "manual check resolves receipt with GET only and hides the recovery action");
         }finally{uncertain.ClearSession();}
         using var retryWire=new StockSettlementWire{FailReturnContext=true};using var retryHttp=new HttpClient(retryWire);
         var retry=new DashboardViewModel(new FactoryApiClient(retryHttp)){AdminToken="test-only",CameraTabVisible=false};
@@ -111,19 +131,30 @@ static partial class Program
         {
             retry.SelectedReturnPallet=retry.PalletRows.Single();
             await Until(()=>retry.PalletReturnStatus.Contains("조회 실패"));
-            Check(retryWire.ReturnContextGets==1 && !retry.CanConfirmPalletReturn && retry.CanRefreshPalletReturnContext,
+            Check(retryWire.ReturnContextGets==1 && !retry.CanConfirmPalletReturn && retry.CanRefreshPalletReturnContext &&
+                retry.ShowRefreshPalletReturnContext && !retry.ShowCheckPalletReturn,
                 "failed initial context read offers a GET retry on the same pallet");
             retryWire.FailReturnContext=false;await retry.RefreshAsync();await retry.RefreshAsync();
-            var retryView=CreateManagementView(retry);retryView.UpdateLayout();
-            Check(((Button)retryView.FindName("RefreshPalletReturnContext")).IsEnabled,"real XAML enables context retry");
+            var retryView=CreateManagementView(retry);
+            retryView.Measure(new Size(2000,1056));
+            retryView.Arrange(new Rect(0,0,2000,1056));
+            await retryView.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.DataBind);
+            retryView.UpdateLayout();
+            var retryButton=(Button)retryView.FindName("RefreshPalletReturnContext");
+            Check(retryButton.IsEnabled && retryButton.Visibility==Visibility.Visible,
+                $"measured XAML reveals a failed context GET retry: enabled={retryButton.IsEnabled}, visibility={retryButton.Visibility}, show={retry.ShowRefreshPalletReturnContext}");
             await retry.RefreshPalletReturnContextAsync();
-            Check(retryWire.ReturnContextGets==2 && retry.CanConfirmPalletReturn && !retry.CanRegisterPalletReturn && retryWire.ReturnPosts==0,
+            Check(retryWire.ReturnContextGets==2 && retry.CanConfirmPalletReturn && !retry.CanRegisterPalletReturn &&
+                !retry.ShowRefreshPalletReturnContext && retryWire.ReturnPosts==0,
                 "context retry recovers selection with GET only and still requires physical confirmation");
             retry.PalletReturnConfirmed=true;await retry.RefreshPalletReturnContextAsync();
             Check(!retry.PalletReturnConfirmed && !retry.CanRegisterPalletReturn && retryWire.ReturnPosts==0,
                 "explicit context refresh resets physical confirmation and never registers automatically");
             retry.PalletReturnConfirmed=true;await retry.RegisterPalletReturnAsync(retry.GetPalletReturnEntry()!);
             Check(retryWire.ReturnPosts==1 && retryWire.Ready,"recovered pallet can be registered after separate physical confirmation");
+            retry.ClearSession();
+            Check(!retry.ShowCheckPalletReturn && !retry.ShowRefreshPalletReturnContext,
+                "clearing the session hides all previous pallet recovery actions");
         }
         finally{retry.ClearSession();}
     }

@@ -122,10 +122,11 @@
      <DockPanel>
       <StackPanel DockPanel.Dock="Bottom">
        <Button x:Name="OpenOrderHistory" Content="주문 상세·이력 보기" Click="OrderHistory_Click" IsEnabled="{Binding HasSelectedOrder}" Margin="0,5" />
-       <WrapPanel>
-        <Button Content="제작 수락" Click="Accept_Click" IsEnabled="{Binding CanAccept}" FontSize="12" />
-        <Button Content="배출 전 취소" Click="Cancel_Click" IsEnabled="{Binding CanCancel}" FontSize="12" Margin="6,0,0,0" />
-       </WrapPanel>
+       <Grid x:Name="SelectedOrderActions" Margin="0,4,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+        <Button x:Name="AcceptOrderButton" Content="제작 수락" Click="Accept_Click" IsEnabled="{Binding CanAccept}" FontSize="12" MinHeight="36" Margin="0,0,4,0" Background="#E7F0FF" Foreground="#174E9A" />
+        <Button x:Name="CancelOrderButton" Grid.Column="1" Content="주문 취소" Click="Cancel_Click" IsEnabled="{Binding CanCancel}" FontSize="12" MinHeight="36" Margin="4,0,0,0" ToolTip="팔레트 배출 전 주문만 취소할 수 있습니다." />
+       </Grid>
       </StackPanel>
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
        <StackPanel>
@@ -193,10 +194,20 @@
         <StackPanel>
          <TextBlock Text="팔레트 회수 등록" FontWeight="SemiBold" />
          <TextBlock Text="{Binding PalletReturnStatus}" FontSize="11" TextWrapping="Wrap" />
-         <Button x:Name="RefreshPalletReturnContext" Content="회수 상태 다시 조회" Click="RefreshPalletReturnContext_Click" IsEnabled="{Binding CanRefreshPalletReturnContext}" />
+         <Button x:Name="RefreshPalletReturnContext" Content="회수 상태 다시 조회" Click="RefreshPalletReturnContext_Click" IsEnabled="{Binding CanRefreshPalletReturnContext}">
+          <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+           <Setter Property="Visibility" Value="Collapsed" />
+           <Style.Triggers><DataTrigger Binding="{Binding ShowRefreshPalletReturnContext}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+          </Style></Button.Style>
+         </Button>
          <CheckBox x:Name="PalletRecoveryConfirm" Content="실제 회수·재적재 완료 확인" IsChecked="{Binding PalletReturnConfirmed,Mode=TwoWay}" IsEnabled="{Binding CanConfirmPalletReturn}" Margin="0,6" />
          <Button x:Name="RegisterPalletReturn" Content="회수 완료 등록" Click="RegisterPalletReturn_Click" IsEnabled="{Binding CanRegisterPalletReturn}" />
-         <Button Content="등록 결과 확인" Click="CheckPalletReturn_Click" IsEnabled="{Binding CanCheckPalletReturn}" />
+         <Button x:Name="CheckPalletReturn" Content="등록 결과 확인" Click="CheckPalletReturn_Click" IsEnabled="{Binding CanCheckPalletReturn}">
+          <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+           <Setter Property="Visibility" Value="Collapsed" />
+           <Style.Triggers><DataTrigger Binding="{Binding ShowCheckPalletReturn}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+          </Style></Button.Style>
+         </Button>
         </StackPanel>
        </Border>
       </StackPanel>
@@ -262,11 +273,23 @@
        <TextBlock x:Name="QrStatusText" Text="{Binding QrSummary}" FontSize="15" FontWeight="SemiBold" Margin="0" />
       </ScrollViewer>
       <TextBlock Text="{Binding SelectedOrder.ModelName, StringFormat='선택 주문 사양 · {0}'}" FontSize="15" Visibility="Collapsed" />
-      <StackPanel Orientation="Horizontal">
-       <Button Content="QR 다시 읽기" Click="ReadQr_Click" IsEnabled="{Binding CanReadQr}" FontSize="12" Margin="0,6,8,0" />
-       <Button Content="배정 저장만 재시도" Click="SaveQr_Click" IsEnabled="{Binding CanSaveQr}" FontSize="12" Margin="0,6,8,0" />
-       <Button x:Name="OpenQrRoi" Content="전체 영상·ROI 열기" Click="QrRoi_Click" FontSize="12" Margin="0,6,0,0" />
-      </StackPanel>
+      <Button x:Name="RetryQrFailure" Content="QR 오류 재시도" Click="RetryQrFailure_Click" FontSize="12" Margin="0,6,0,0" HorizontalAlignment="Left">
+       <Button.Style>
+        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+         <Setter Property="Visibility" Value="Collapsed" /><Setter Property="IsEnabled" Value="False" />
+         <Style.Triggers>
+          <DataTrigger Binding="{Binding CanReadQr}" Value="True">
+           <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
+           <Setter Property="ToolTip" Value="QR 위치를 확인한 뒤 다시 판독합니다." />
+          </DataTrigger>
+          <DataTrigger Binding="{Binding CanSaveQr}" Value="True">
+           <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
+           <Setter Property="ToolTip" Value="이미 읽은 QR을 유지하고 팔레트 배정 저장만 다시 시도합니다." />
+          </DataTrigger>
+         </Style.Triggers>
+        </Style>
+       </Button.Style>
+      </Button>
      </StackPanel>
      <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,6">
       <TextBlock x:Name="OperationFeedbackText" Text="{Binding ActionStatus}" TextWrapping="Wrap" FontSize="12" Margin="0" Foreground="{StaticResource Muted}" />
@@ -283,7 +306,15 @@
         <TextBlock Text="{Binding InspectionStatus}" FontSize="12" />
         <TextBlock Text="{Binding InspectionSummary}" FontWeight="SemiBold" />
         <TextBlock Text="{Binding InspectionPhotoStatus}" FontSize="12" Margin="0,6" />
-        <Button Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" />
+        <Button x:Name="OpenInspectionPhoto" Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" />
+        <Expander x:Name="InspectionDetailsExpander" Header="검사 상세·이력" Margin="0,8,0,0">
+         <StackPanel>
+          <TextBlock x:Name="ManagementInspectionContext" Text="{Binding InspectionContext}" FontSize="12" TextWrapping="Wrap" />
+          <ComboBox x:Name="InspectionPicker" ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}" AutomationProperties.Name="검사 선택" DisplayMemberPath="Label" Margin="0,4,0,8" FontSize="12" />
+          <TextBlock x:Name="InspectionEvidenceDetails" Text="{Binding InspectionDetails}" TextWrapping="Wrap" FontSize="12" Margin="0,6" />
+          <TextBlock x:Name="InspectionPhotoState" Text="{Binding InspectionPhotoStatus}" TextWrapping="Wrap" FontSize="12" />
+         </StackPanel>
+        </Expander>
        </StackPanel>
       </GroupBox>
       <GroupBox x:Name="StockSummaryWidget" Header="부품별 가용 재고" Margin="0,12,0,0">
@@ -306,11 +337,6 @@
         <TextBlock Text="수량은 서버 조회값입니다. 팔 부품은 좌우 공용입니다." FontSize="12" Margin="0,8,0,0" />
        </StackPanel>
       </GroupBox>
-      <GroupBox Header="장비·작업 안내" Margin="0,12,0,0">
-       <StackPanel Margin="10">
-        <TextBlock Text="전체 공정 상태와 경고는 상단에서 확인하세요." FontSize="12" Margin="0,8,0,0" />
-       </StackPanel>
-      </GroupBox>
      </StackPanel>
     </ScrollViewer>
    </Border>
@@ -327,21 +353,6 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
      </Style>
     </TabControl.Resources>
-    <TabItem Header="검사">
-     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="12">
-       <TextBlock Text="선택 주문 검사" Style="{StaticResource Heading}" />
-       <TextBlock x:Name="ManagementInspectionContext" Text="{Binding InspectionContext}" TextWrapping="Wrap" FontSize="12" />
-       <ComboBox x:Name="InspectionPicker" ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}" AutomationProperties.Name="검사 선택" DisplayMemberPath="Label" Margin="0,4,0,8" FontSize="12" />
-       <TextBlock Text="{Binding InspectionStatus}" TextWrapping="Wrap" FontSize="12" />
-       <TextBlock Text="{Binding InspectionSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
-       <TextBlock x:Name="InspectionEvidenceDetails" Text="{Binding InspectionDetails}" TextWrapping="Wrap" Margin="0,6" FontSize="12" />
-       <TextBlock x:Name="InspectionPhotoState" Text="{Binding InspectionPhotoStatus}" TextWrapping="Wrap" FontSize="12" />
-       <Button x:Name="OpenInspectionPhoto" Content="보관 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" Margin="0,6,0,0" />
-       <Button Content="보관 사진 삭제 · 최상위" Click="DeleteImage_Click" IsEnabled="{Binding CanDeleteImage}" Margin="0,6,0,0" />
-      </StackPanel>
-     </ScrollViewer>
-    </TabItem>
     <TabItem Header="재고">
      <ScrollViewer x:Name="StockScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="12">
@@ -362,76 +373,12 @@
        </ItemsControl.ItemTemplate>
       </ItemsControl>
       <TextBlock Text="입고 부품" Margin="0,12,0,4" />
-      <ComboBox ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanAdminister}" />
+      <ComboBox x:Name="RestockPartSelector" ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 부품" />
       <TextBlock Text="입고 수량" Margin="0,12,0,4" />
-      <TextBox Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}" />
+      <TextBox x:Name="RestockUnits" Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 수량" />
       <Button x:Name="RegisterRestock" Content="재입고 등록 · 최상위 관리자" Click="Restock_Click" IsEnabled="{Binding CanAdminister}" Margin="0,12" />
       <TextBlock Text="같은 종류의 팔을 양쪽에 선택하면 공용 재고 2개를 차감합니다." FontSize="12" />
      </StackPanel>
-     </ScrollViewer>
-    </TabItem>
-    <TabItem Header="계정">
-     <ScrollViewer x:Name="AccountsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <Grid Margin="12">
-      <Grid.RowDefinitions>
-       <RowDefinition Height="Auto" />
-       <RowDefinition Height="Auto" />
-       <RowDefinition Height="Auto" />
-      </Grid.RowDefinitions>
-      <StackPanel>
-       <TextBlock Text="관리자 계정 · 최상위 전용" Style="{StaticResource Heading}" />
-       <TextBlock Text="아이디" />
-       <TextBox Text="{Binding NewLoginId,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}" />
-       <TextBlock Text="표시 이름" Margin="0,8,0,0" />
-       <TextBox Text="{Binding NewDisplayName,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanAdminister}" />
-       <TextBlock Text="초기 비밀번호" Margin="0,8,0,0" />
-       <PasswordBox x:Name="NewPassword" IsEnabled="{Binding CanAdminister}" />
-       <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding NewRole}" IsEnabled="{Binding CanAdminister}" Margin="0,8" />
-       <Button Content="계정 생성" Click="CreateAccount_Click" IsEnabled="{Binding CanAdminister}" />
-      </StackPanel>
-      <ListBox x:Name="AccountList" Grid.Row="1" Height="220" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount,Mode=TwoWay}" Margin="0,6" IsEnabled="{Binding CanAdminister}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-       <ListBox.ItemTemplate>
-        <DataTemplate>
-         <StackPanel Margin="0,2">
-          <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
-          <TextBlock FontSize="11" TextWrapping="Wrap">
-           <Run Text="ID " />
-           <Run Text="{Binding AccountId,Mode=OneWay}" />
-           <Run Text=" · " />
-           <Run Text="{Binding DisplayRole,Mode=OneWay}" />
-          </TextBlock>
-         </StackPanel>
-        </DataTemplate>
-       </ListBox.ItemTemplate>
-      </ListBox>
-      <StackPanel Grid.Row="2">
-       <TextBlock Text="{Binding AccountStatus}" TextWrapping="Wrap" FontSize="12" />
-       <Button x:Name="MoreAccounts" Content="계정 더 보기" Click="MoreAccounts_Click" IsEnabled="{Binding CanLoadMoreAccounts}" Margin="0,4,0,8" />
-       <ComboBox ItemsSource="{Binding Roles}" SelectedItem="{Binding RoleToSet}" IsEnabled="{Binding CanAdminister}" />
-       <Button x:Name="ChangeAccountRole" Content="선택 계정 권한 변경 · 세션 철회" Click="ChangeRole_Click" IsEnabled="{Binding CanChangeRole}" Margin="0,8" />
-       <TextBlock Text="결산·설비 설정은 팀 승인 프로필 확정 후 활성화합니다." FontSize="12" />
-      </StackPanel>
-     </Grid>
-     </ScrollViewer>
-    </TabItem>
-    <TabItem Header="현장 확인">
-     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="12">
-       <TextBlock Text="결과 미확인 명령 대조" Style="{StaticResource Heading}" />
-       <TextBlock Text="{Binding ReconcileTarget}" FontSize="12" TextWrapping="Wrap" Margin="0,6" />
-       <StackPanel IsEnabled="{Binding CanEditReconcile}">
-        <TextBlock Text="명령 UUID" />
-        <TextBox Text="{Binding ReconcileCommandId,UpdateSourceTrigger=PropertyChanged}" FontSize="12" />
-        <TextBlock Text="관측 결과" Margin="0,6,0,3" />
-        <ComboBox ItemsSource="{Binding Observations}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding ReconcileObservation}" />
-        <TextBlock Text="확인 근거·사유" Margin="0,6,0,3" />
-        <TextBox Text="{Binding ReconcileReason,UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" AcceptsReturn="True" Height="56" VerticalScrollBarVisibility="Auto" />
-       </StackPanel>
-       <TextBlock Text="미실행 확인을 기록하면, 서버가 장비 상태를 대조한 뒤 재시도 명령을 등록할 수 있습니다." FontSize="12" TextWrapping="Wrap" Margin="0,6" />
-       <TextBlock Text="{Binding ReconcileHint}" FontSize="12" TextWrapping="Wrap" />
-       <Button Content="{Binding ReconcileButtonText}" Click="Reconcile_Click" IsEnabled="{Binding CanReconcile}" Margin="0,6" />
-       <TextBlock Text="{Binding ReconcileStatus}" FontSize="12" TextWrapping="Wrap" />
-      </StackPanel>
      </ScrollViewer>
     </TabItem>
     <TabItem Header="결산">
