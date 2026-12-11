@@ -16,6 +16,7 @@ AGV/AgvRouteTest/agv_secrets.h
 *.sqlite3-*
 *.bak
 backups/
+sqlite-recovery-backups/
 
 # IDE, dependency and generated build files.
 .vs/

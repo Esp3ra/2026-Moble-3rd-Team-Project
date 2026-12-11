@@ -8,6 +8,7 @@ from .api import create_api
 from .arm_execution import ArmExecution
 from orders import initialize_orders
 from server_paths import instance_directory
+from database_recovery import readonly_scope
 
 
 def install(app):
@@ -28,10 +29,7 @@ def install(app):
         require(os.environ.get('MOBOT_DB') and path!=(instance_directory()/'mobot.sqlite3').resolve(),
                 '모의 검증은 명시한 별도 DB만 사용합니다.',409,'CONFLICT')
     if path.exists():
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-            has_meta=db.execute("SELECT 1 FROM sqlite_master WHERE name='V1_META' AND type='table'").fetchone()
-            row=db.execute("SELECT value FROM V1_META WHERE key='database_scope'").fetchone() if has_meta else None
-            require((row[0] if row else 'PRODUCTION')==scope,'현재 모드와 DB 범위가 다릅니다.',409,'CONFLICT')
+        require(readonly_scope(path,scope)==scope,'현재 모드와 DB 범위가 다릅니다.',409,'CONFLICT')
     initialize_orders(path)
     initialize(path)
     with closing(connect(path)) as db,db:
