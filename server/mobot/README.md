@@ -21,6 +21,10 @@ python -m venv "$env:LOCALAPPDATA\MOBOT\.venv"
 
 장비마다 `devices.LINE`, `devices.ARM`, `devices.AGV`에 연결 모듈의 주소와 인증값을 설정합니다. SSH 전달이 필요한 장비는 Windows SSH 설정에 등록한 별칭을 해당 장비의 `ssh_tunnel_host`에 지정합니다. Start-MOBOT은 설정된 터널을 함께 준비합니다. 각 Pi의 장비 서비스는 배포 시 기동을 준비합니다.
 
+서버가 직접 시작한 SSH 터널은 장비 재부팅이나 네트워크 단절로 종료되면 자동 재실행합니다. 재시도 간격은 1초부터 최대 30초까지 늘어나며, 60초 이상 유지된 연결은 다음 장애 때 1초부터 다시 시도합니다. 기존 SSH 생존 확인(10초 간격, 3회)이 단절을 감지한 뒤 재접속하므로 즉시 온라인으로 바뀌지는 않습니다. 시작 시 이미 열린 외부 터널은 재사용만 하고 관리·종료하지 않습니다. 재시도 중 다른 연결이 포트를 사용하면 그 연결을 유지합니다. 서버가 종료되면 재시도도 끝나고 자신이 시작한 터널만 정리합니다. SSH 프로그램·키·호스트 등록 오류는 콘솔 원인을 해결해야 연결됩니다.
+
+이 기능은 통신 통로만 복구합니다. WPF와 서버의 반복 상태 조회로 온라인 복귀를 확인하며, ARM의 `FAULT`·서버의 `RECOVERY_REQUIRED`·미완료 명령은 자동 해제하거나 재전송하지 않습니다. 로컬 AGV 어댑터와 원격 장비 서비스의 재기동·현장 복구 조건도 그대로 유지합니다.
+
 실물 LINE 상태 조회는 다른 장비의 응답 대기와 별도로 0.2초 간격으로 실행합니다. 같은 서버 제어권을 확인한 인증 요청만 보내며, 명령이나 완료 이벤트를 생성하지 않습니다. 서버 종료·제어권 상실·전송 장애 시 Pi와 UNO의 기존 통신 감시 조건을 적용합니다. 이미 발생한 LINE 오류는 자동으로 해제하지 않습니다.
 
 AGV 주소가 `http://127.0.0.1:<포트>`이고 운영 설정 옆에 `agv-adapter.json`이 있으면 Start-MOBOT이 기존 `run_live_agv.py`를 함께 실행합니다. 이미 열린 어댑터는 재사용하고, 이번 서버가 시작한 어댑터는 서버 종료 시 함께 종료합니다. 별도 실행을 유지하려면 `devices.AGV.auto_start`를 `false`로 설정합니다.
@@ -94,3 +98,7 @@ PDF 의존성은 `requirements.txt`의 ReportLab입니다. Windows 메인 PC의 
 ## 검증
 
 scripts/check_openapi.py는 GitHub 공통 계약을 메모리로 읽어 API 요청과 응답을 비교합니다. tests/의 서버 회귀 검증은 임시 DB와 모의 장치를 사용합니다. 팀 공통 기준은 [하드웨어 공정](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/blob/main/docs/HARDWARE_WORKFLOW.md)과 [프로젝트 트리](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/blob/main/docs/PROJECT_TREE.md)에 있습니다.
+
+## SQLite 비정상 종료 복구
+
+기동 시 `SQLITE_READONLY_ROLLBACK/776`이 발생하면 [오프라인 DB 복구 절차](SQLITE_RECOVERY.md)를 따릅니다. 운영·모의 DB 범위 검사를 유지하며, 원본 DB·journal 보존과 복사본 검증 후에만 명시적으로 복구합니다. 시작 과정에서 자동 복구하거나 공정을 재개하지 않습니다.

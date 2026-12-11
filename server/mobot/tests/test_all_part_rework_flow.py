@@ -8,6 +8,7 @@ module does not rediscover the existing catalog test methods.
 from contextlib import closing
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -208,11 +209,16 @@ class AllPartReworkFlowTests(unittest.TestCase):
         self.assertEqual(len(self.profile.data['rework_routes']), 54)
         self.assertEqual(set(row['slot'] for row in self.profile.data['rework_routes']), set(SLOT_FIELDS))
         completed = set()
-        for spec in flow.SPECS:
-            for slot in SLOT_FIELDS:
-                with self.subTest(spec=spec, slot=slot):
-                    self.complete_missing_case(spec, slot)
-                    completed.add((tuple(spec[field] for field in SLOT_FIELDS.values()), slot))
+        # Exercise all orders in one rate-limit window without changing the
+        # production default or the deterministic assembly engine clock.
+        case_count = len(flow.SPECS) * len(SLOT_FIELDS)
+        with patch.dict(self.app.config, V1_PUBLIC_RATE_LIMIT=case_count), \
+                patch('factory_v1.api.time', SimpleNamespace(time=lambda: 1_800_000_000.0)):
+            for spec in flow.SPECS:
+                for slot in SLOT_FIELDS:
+                    with self.subTest(spec=spec, slot=slot):
+                        self.complete_missing_case(spec, slot)
+                        completed.add((tuple(spec[field] for field in SLOT_FIELDS.values()), slot))
         self.assertEqual(len(completed), 54)
         with closing(connect(self.path)) as db:
             for action in ('ASSEMBLE', contracts.REWORK_ACTION, 'MOVE_TO_PICKUP'):
