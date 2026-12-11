@@ -8,6 +8,12 @@ on:
     branches: [main, Alpha, Beta, Release]
     tags: ['*V']
   workflow_dispatch:
+    inputs:
+      tag_names:
+        description: '기존 버전 태그 읽기 검증: 공백 또는 쉼표로 구분. 비우면 일반 정책 검사만 실행'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -25,6 +31,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          # Existing tags retain old workflow code. Manual audits use current main.
+          # Every automatic run tests its event commit, even if the branch/PR ref moved while queued.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Test collaboration policy
@@ -32,4 +41,6 @@ jobs:
       - name: Test review issue completion
         run: node --test .github/scripts/close-review-issues.test.cjs
       - name: Check repository and PR policy
+        env:
+          POLICY_TAG_NAMES: ${{ inputs.tag_names }}
         run: python3 scripts/check_repository.py
