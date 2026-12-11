@@ -28,6 +28,7 @@ ROTATIONS = (0, 90, 180, 270)
 PROFILE_NAME = "yolo-regions.json"
 EMPTY_NAME = "empty.jpg"
 REQUIRED_FRAMES = 3
+PREVIEW_MIN_SCORE = 0.60
 # Same limits as InspectionEngine.cs. Field test 2026-12-09: empty slots 0-8% changed cells and
 # <=0.2% coloured pixels; attached parts 29-58% changed cells and 24-39% coloured pixels.
 CHANGED_CELLS_LIMIT = 0.15
@@ -291,14 +292,33 @@ class CSharpInspector:
         if not self.lock.acquire(timeout=1):
             raise InspectorError("다른 C# 검사가 실행 중입니다.")
         try:
-            if preview is not None:
-                preview(frame, regions)
             data = self._run(frames, regions, expected, empty)
         finally:
             self.lock.release()
+        observations = self._observations(data, expected, frame, len(frames), empty is not None)
+        if preview is not None:
+            boxes = []
+            detections = data.get("detections")
+            if (data.get("coordinate_space") == "RAW_NORMALIZED_LTRB"
+                    and isinstance(detections, list) and detections and isinstance(detections[0], list)):
+                # Only the first frame matches the pixels shown in this preview.
+                for hit in detections[0]:
+                    if not isinstance(hit, dict):
+                        continue
+                    code, score, box = hit.get("part_id"), hit.get("score"), hit.get("box")
+                    if (isinstance(code, str) and code in ALL_CODES and _number(score)
+                            and PREVIEW_MIN_SCORE <= score <= 1 and isinstance(box, list) and len(box) == 4
+                            and all(_number(value) and 0 <= value <= 1 for value in box)
+                            and box[0] < box[2] and box[1] < box[3]):
+                        boxes.append((box, code, False))
+            # These regions already use the same raw coordinates as the inspected frame.
+            boxes.extend((box, f"MISSING {part[0]}", True) for slot, part, box in zip(SLOTS, expected, regions)
+                         if observations[slot]["observation"] == "MISSING")
+            if boxes:
+                preview(frame, boxes)
         return {
             "cycle_id": cycle_id, "inspection_id": inspection_id, "frame_id": frame_id,
             "captured_at": captured_at, "image_ref": uuid4().hex, "qr_read": qr_read,
             "model_version": self.model_version, "calibration_id": calibration_id,
-            **self._observations(data, expected, frame, len(frames), empty is not None),
+            **observations,
         }
