@@ -12,7 +12,7 @@ const slotCount=document.querySelector('#slot-count');
 const catalogStatus=document.querySelector('#catalog-status');
 const retryCatalog=document.querySelector('#retry-catalog');
 const fields=['head','left','right'];
-let catalog,requestId,requestBody,received=false,activeSubmission,catalogRequest=0;
+let catalog,previewBody,requestId,requestBody,received=false,activeSubmission,catalogRequest=0;
 const uuid=()=>{
  if(crypto.randomUUID)return crypto.randomUUID();
  const a=crypto.getRandomValues(new Uint8Array(16));a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;
@@ -58,7 +58,7 @@ form.addEventListener('submit',event=>{
  const raw=Object.fromEntries(new FormData(form));
  const order={company:raw.company.trim(),phone:raw.phone.trim(),address:raw.address.trim(),payment_method:raw.payment_method,
   spec:{target_head_id:choice('head').value,target_arm_l_id:choice('left').value,target_arm_r_id:choice('right').value}};
- const serialized=JSON.stringify(order);if(serialized!==requestBody){requestBody=serialized;requestId=uuid();}
+ previewBody=JSON.stringify(order);
  const rows=[...['company','phone','address','payment_method'].map(key=>[key,new FormData(form).get(key)]),...fields.map(key=>[key,choice(key).value])];
  summary.replaceChildren(...rows.map(([key,value])=>{const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=({company:'회사명',phone:'연락처',address:'주소',payment_method:'결제 방식',head:'머리',left:'왼팔',right:'오른팔'})[key];dd.textContent=({card:'카드',transfer:'계좌이체'})[value]||value;row.append(dt,dd);return row;}));
  status.textContent='';dialog.showModal();
@@ -66,7 +66,8 @@ form.addEventListener('submit',event=>{
 submit.addEventListener('click',async()=>{
  if(activeSubmission||received)return;
  // Retry the confirmed snapshot even if a stock refresh disables selected inputs.
- const order=JSON.parse(requestBody);
+ const order=JSON.parse(previewBody);
+ if(previewBody!==requestBody){requestBody=previewBody;requestId=uuid();}
  const submission={};activeSubmission=submission;submit.disabled=true;edit.disabled=true;
  try{const response=await fetch('/api/v1/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...order,request_id:requestId})});
   const result=await response.json();if(!response.ok)throw new Error(result.message||'접수 실패');
