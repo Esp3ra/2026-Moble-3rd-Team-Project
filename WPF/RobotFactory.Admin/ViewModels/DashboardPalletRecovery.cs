@@ -15,7 +15,7 @@ public sealed partial class DashboardViewModel
     private PalletDisplay? returnSelection;
     private PalletReturnContext? returnContext;
     private PalletReturnEntry? returnPending;
-    private bool returnConfirmed, returnUnknown, returnReading;
+    private bool returnConfirmed, returnUnknown, returnReading, returnContextFailed;
     private int returnGeneration;
     private string returnStatus="회수 대기 팔레트를 선택하세요.";
     private bool stockFresh;
@@ -28,7 +28,7 @@ public sealed partial class DashboardViewModel
         get=>returnSelection;
         set {
             if(returnSelection?.Pallet==value?.Pallet)return;
-            returnSelection=value;returnConfirmed=false;returnContext=null;returnGeneration++;
+            returnSelection=value;returnConfirmed=false;returnContext=null;returnContextFailed=false;returnGeneration++;
             // Keep an uncertain request until its own result is checked. Never repeat it on selection.
             NotifyReturn();
             _=ReadReturnContextAsync();
@@ -39,23 +39,26 @@ public sealed partial class DashboardViewModel
         && returnSelection?.Pallet.PalletId==returnContext.PalletId && returnSelection.Pallet.UpdatedAt==returnContext.UpdatedAt;
     public bool CanRegisterPalletReturn=>CanConfirmPalletReturn && returnConfirmed;
     public bool CanCheckPalletReturn=>connected && !busy && returnPending is not null && returnUnknown;
+    public bool ShowCheckPalletReturn=>HasSession && !busy && returnPending is not null && returnUnknown;
     public bool CanRefreshPalletReturnContext=>connected && !busy && !returnReading && !returnUnknown && polling is not null
+        && returnSelection?.Pallet.Stage=="AWAIT_MANUAL_RETURN";
+    public bool ShowRefreshPalletReturnContext=>HasSession && returnContextFailed && !returnUnknown
         && returnSelection?.Pallet.Stage=="AWAIT_MANUAL_RETURN";
     private void NotifyReturn()
     {
-        foreach(var name in new[]{nameof(SelectedReturnPallet),nameof(PalletReturnConfirmed),nameof(PalletReturnStatus),nameof(CanConfirmPalletReturn),nameof(CanRegisterPalletReturn),nameof(CanCheckPalletReturn),nameof(CanRefreshPalletReturnContext),nameof(StockStatus)})Notify(name);
+        foreach(var name in new[]{nameof(SelectedReturnPallet),nameof(PalletReturnConfirmed),nameof(PalletReturnStatus),nameof(CanConfirmPalletReturn),nameof(CanRegisterPalletReturn),nameof(CanCheckPalletReturn),nameof(ShowCheckPalletReturn),nameof(CanRefreshPalletReturnContext),nameof(ShowRefreshPalletReturnContext),nameof(StockStatus)})Notify(name);
     }
     private void ClearReturnSession()
     {
-        returnGeneration++;returnSelection=null;returnContext=null;returnPending=null;returnConfirmed=returnUnknown=returnReading=false;
+        returnGeneration++;returnSelection=null;returnContext=null;returnPending=null;returnConfirmed=returnUnknown=returnReading=returnContextFailed=false;
         stockFresh=false;stockReceivedAt=null;returnStatus="회수 대기 팔레트를 선택하세요.";NotifyReturn();
     }
     private async Task ReadReturnContextAsync()
     {
         var selection=returnSelection;var generation=returnGeneration;
-        if(selection?.Pallet.Stage!="AWAIT_MANUAL_RETURN" || polling is null){returnReading=false;returnStatus="회수 대기 팔레트를 선택하세요.";NotifyReturn();return;}
+        if(selection?.Pallet.Stage!="AWAIT_MANUAL_RETURN" || polling is null){returnReading=returnContextFailed=false;returnStatus="회수 대기 팔레트를 선택하세요.";NotifyReturn();return;}
         var ct=polling.Token;
-        returnReading=true;NotifyReturn();
+        returnReading=true;returnContextFailed=false;NotifyReturn();
         try {
             var result=await api.RequestAsync<PalletReturnContext>(new Uri(ServerAddress),AdminToken,
                 "pallets/"+Uri.EscapeDataString(selection.Pallet.PalletId)+"/return",null,ct);
@@ -64,7 +67,7 @@ public sealed partial class DashboardViewModel
             returnContext=result;returnStatus=!result.CanReturn ? "등록 가능한 회수 대기·종료 회차가 아닙니다. 상태를 대조하세요." : "팔레트를 실제 회수·재적재한 뒤 확인하세요.";
         }
         catch(OperationCanceledException)when(ct.IsCancellationRequested){}
-        catch(Exception e)when(e is HttpRequestException or JsonException or IOException or OperationCanceledException){if(generation==returnGeneration){returnStatus="회수 상태 조회 실패 · "+e.Message;returnContext=null;}if(e is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})SessionExpired?.Invoke();}
+        catch(Exception e)when(e is HttpRequestException or JsonException or IOException or OperationCanceledException){if(generation==returnGeneration){returnStatus="회수 상태 조회 실패 · "+e.Message;returnContext=null;returnContextFailed=true;}if(e is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})SessionExpired?.Invoke();}
         finally{if(generation==returnGeneration){returnReading=false;NotifyReturn();}}
     }
     public async Task RefreshPalletReturnContextAsync()

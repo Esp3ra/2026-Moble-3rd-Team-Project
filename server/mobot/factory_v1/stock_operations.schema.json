@@ -49,6 +49,18 @@
           "properties":{"kind":{"type":"string"},"count":{"type":"integer","minimum":0}}}},
         "daily_orders":{"type":"array","maxItems":367,"items":{"type":"object","required":["date","count"],"additionalProperties":false,
           "properties":{"date":{"type":"string","format":"date"},"count":{"type":"integer","minimum":0}}}},
+        "daily_activity":{"type":"array","maxItems":367,"items":{"type":"object","additionalProperties":false,
+          "required":["date","orders_received","assembly_completed","error_events"],"properties":{
+            "date":{"type":"string","format":"date"},"orders_received":{"type":"integer","minimum":0},
+            "assembly_completed":{"type":"integer","minimum":0},"error_events":{"type":"integer","minimum":0}}}},
+        "error_history_total":{"type":"integer","minimum":0},
+        "error_history":{"type":"array","maxItems":200,"items":{"type":"object","additionalProperties":false,
+          "required":["record_id","recorded_at","kind","stage","message","order_number","cycle_id","command_id","device_id","error_code"],
+          "properties":{"record_id":{"$ref":"#/$defs/Uuid"},"recorded_at":{"$ref":"#/$defs/Utc"},
+            "kind":{"type":"string"},"stage":{"type":"string"},"message":{"type":"string","maxLength":400},
+            "order_number":{"type":"integer"},"cycle_id":{"anyOf":[{"$ref":"#/$defs/Uuid"},{"type":"null"}]},
+            "command_id":{"anyOf":[{"$ref":"#/$defs/Uuid"},{"type":"null"}]},"device_id":{"type":["string","null"],"maxLength":32},
+            "error_code":{"type":["string","null"],"maxLength":80}}}},
         "notes":{"type":"array","items":{"type":"string"}}
       }
     }

@@ -5,7 +5,6 @@ using RobotFactory.Admin.ViewModels;
 namespace RobotFactory.Admin.Views;
 public partial class DashboardView:UserControl
 {
- private Window? qrRoiWindow;
  private InspectionPhotoWindow? inspectionPhotoWindow;
  private QrRoiViewModel? qrViewer;
  private DashboardViewModel? activeDashboard;
@@ -40,7 +39,6 @@ public partial class DashboardView:UserControl
   activeDashboard = null;
   if (dashboard is not null) dashboard.PropertyChanged -= DashboardPropertyChanged;
   CloseDashboardWindows();
-  NewPassword.Clear();
   dashboard?.Stop();
  }
 
@@ -58,7 +56,6 @@ public partial class DashboardView:UserControl
   inspectionPhotoWindow?.Close();
   managementWindow?.Close();
   historyWindow?.Close();
-  qrRoiWindow?.Close();
   ReleaseQrViewer();
  }
 
@@ -68,7 +65,7 @@ public partial class DashboardView:UserControl
  private void UpdateQrPreview()
  {
   if(activeDashboard is not { HasSession: true } dashboard)return;
-  if(!QrPreview.IsVisible && qrRoiWindow is null){ReleaseQrViewer();return;}
+  if(!QrPreview.IsVisible){ReleaseQrViewer();return;}
   if(qrViewer is null && dashboard.CreateQrViewer() is { } viewer)
   {
    qrViewer = viewer;
@@ -80,23 +77,7 @@ public partial class DashboardView:UserControl
  {
   qrViewer?.Dispose();qrViewer=null;QrPreview.DataContext=null;
  }
- private void QrRoi_Click(object s,RoutedEventArgs e)
- {
-  if (ActivatePanel(qrRoiWindow)) return;
-  UpdateQrPreview();
-  if(qrViewer is null)return;
-  qrRoiWindow=new Window{Title="CAM 01 · 실시간 QR ROI",WindowState=WindowState.Maximized,WindowStartupLocation=WindowStartupLocation.CenterOwner,Owner=Window.GetWindow(this),Content=new QrRoiView{DataContext=qrViewer}};
-  qrRoiWindow.ContentRendered+=MainWindow.FitFirstRestore;
-  qrRoiWindow.Closed += (sender, _) =>
-  {
-   ((Window)sender!).Content = null;
-   qrRoiWindow = null;
-   UpdateQrPreview();
-  };
-  qrRoiWindow.Show();
- }
  private DashboardViewModel? Model=>DataContext as DashboardViewModel;
- private async void Reconcile_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.ReconcileAsync();}
  private async void Image_Click(object sender, RoutedEventArgs e)
  {
   if (ActivatePanel(inspectionPhotoWindow) || activeDashboard is not { HasSession: true } model ||
@@ -109,14 +90,6 @@ public partial class DashboardView:UserControl
   window.ShowDialog();
  }
 
- private async void DeleteImage_Click(object sender, RoutedEventArgs e)
- {
-  if (Model is not { } model || model.GetInspectionDeletionTarget() is not { } target) return;
-  var prompt = $"보관 검사 사진을 삭제할까요?\n\n검사 ID {target.Inspection.InspectionId:D}\n보관 ID {target.ArchiveId:D}";
-  if (MessageBox.Show(Window.GetWindow(this), prompt, "사진 삭제", MessageBoxButton.YesNo,
-      MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-   await model.DeleteImageAsync(target);
- }
  private async void Accept_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.AcceptAsync();}
  private async void Cancel_Click(object sender, RoutedEventArgs e)
  {
@@ -126,8 +99,12 @@ public partial class DashboardView:UserControl
       MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes && ReferenceEquals(activeDashboard, model))
    await model.CancelAsync(order.OrderId);
  }
- private async void ReadQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("READ_QR");}
- private async void SaveQr_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.RetryQrAsync("SAVE_BINDING");}
+ private async void RetryQrFailure_Click(object sender, RoutedEventArgs e)
+ {
+  if (Model is not {} model) return;
+  if (model.CanSaveQr) await model.RetryQrAsync("SAVE_BINDING");
+  else if (model.CanReadQr) await model.RetryQrAsync("READ_QR");
+ }
  private async void More_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.LoadMoreAsync();}
  private async void MoreHistory_Click(object s,RoutedEventArgs e)
  {
@@ -165,24 +142,4 @@ public partial class DashboardView:UserControl
   if(Model is {} model)await model.RefreshPalletReturnContextAsync();
  }
 
- private async void CreateAccount_Click(object sender, RoutedEventArgs e)
- {
-  if (Model is not { } model) return;
-  var password = NewPassword.Password;
-  if (await model.CreateAccountAsync(password) && NewPassword.Password == password) NewPassword.Clear();
- }
-
- private async void MoreAccounts_Click(object sender, RoutedEventArgs e)
- {
-  if (Model is { } model) await model.LoadMoreAccountsAsync();
- }
-
- private async void ChangeRole_Click(object sender, RoutedEventArgs e)
- {
-  if (Model is not { } model || model.GetRoleChangeTarget() is not { } target) return;
-  var prompt = $"{target.DisplayName} (ID {target.AccountId})\n{target.CurrentRole} → {target.NewRole}\n\n기존 세션이 종료되어 다시 로그인해야 합니다. 권한을 변경할까요?";
-  if (MessageBox.Show(Window.GetWindow(this), prompt, "권한 변경 확인", MessageBoxButton.YesNo,
-      MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-   await model.ChangeRoleAsync(target);
- }
 }

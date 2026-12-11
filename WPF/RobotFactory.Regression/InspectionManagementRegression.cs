@@ -30,8 +30,12 @@ static partial class Program
                 "selected reinspection supplies its correlated metadata");
             Check(await view.InspectionImageAsync() is { Image.PixelWidth: 12 }, "reinspection JPEG");
             var screen = CreateManagementView(view);
-            var tabs = (TabControl)screen.FindName("ManagementTabs");
-            await OpenManagementTab(screen, tabs, 0);
+            var inspectionDetails = (Expander)screen.FindName("InspectionDetailsExpander");
+            inspectionDetails.IsExpanded = true;
+            screen.Measure(new Size(1500, 950));
+            screen.Arrange(new Rect(0, 0, 1500, 950));
+            screen.UpdateLayout();
+            await screen.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
             var picker = (ComboBox)screen.FindName("InspectionPicker");
             var details = (TextBlock)screen.FindName("InspectionEvidenceDetails");
             var photoState = (TextBlock)screen.FindName("InspectionPhotoState");
@@ -114,13 +118,13 @@ static partial class Program
             Check(wire.RestockPosts.Count == 2 && wire.RestockPosts.Distinct().Count() == 1 && wire.Units == 3 &&
                 view.ActionStatus.Contains("3개 입고 확인"), "restock uses confirmed payload and same request ID on retry");
 
-            await OpenManagementTab(screen, tabs, 2);
-            var accountList = (ListBox)screen.FindName("AccountList");
-            var moreAccounts = (Button)screen.FindName("MoreAccounts");
-            Check(accountList.Items.Count == 100 && moreAccounts.IsEnabled, "dashboard account list and paging button bind to first page");
+            // Account management UI was removed; the existing API/model contract remains protected.
+            Check(screen.FindName("AccountList") is null && screen.FindName("MoreAccounts") is null,
+                "operator management no longer exposes account controls");
+            Check(view.Accounts.Count == 100 && view.CanLoadMoreAccounts, "account model retains first-page paging contract");
             await view.LoadMoreAccountsAsync();
             Check(view.Accounts.Count == 103 && view.Accounts.Select(account => account.AccountId).Distinct().Count() == 103 &&
-                accountList.Items.Count == 103 && !moreAccounts.IsEnabled, "second page with duplicate account");
+                !view.CanLoadMoreAccounts, "second page with duplicate account");
 
             view.NewLoginId = new string('x', 129);
             view.NewDisplayName = "검증";
@@ -165,16 +169,6 @@ static partial class Program
                 !await admin.CreateAccountAsync("test-only"), "ordinary administrator cannot use privileged actions");
         }
         finally { admin.Stop(); }
-    }
-
-    private static async Task OpenManagementTab(DashboardView screen, TabControl tabs, int index)
-    {
-        screen.ShowManagementWindow();
-        tabs.SelectedIndex = index;
-        screen.Measure(new Size(1500, 950));
-        screen.Arrange(new Rect(0, 0, 1500, 950));
-        screen.UpdateLayout();
-        await screen.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
     }
 
     private static DashboardView CreateManagementView(DashboardViewModel model)

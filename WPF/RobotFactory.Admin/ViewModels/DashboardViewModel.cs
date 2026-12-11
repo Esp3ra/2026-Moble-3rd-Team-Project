@@ -69,6 +69,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             Notify(nameof(HasSession));
             Notify(nameof(HasSelectedOrder));
             Notify(nameof(CanOpenManagement));
+            Notify(nameof(CanEditRestock));
         }
     }
     public bool IsSuperAdmin {get;set;}
@@ -235,6 +236,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public bool CanSaveQr => CanRetryQr && Plant?.FeedQr?.State=="SAVE_FAILED";
     public bool CanLoadMore => connected && !busy && !refreshing && nextCursor is not null && pageCount < MaxOrderPages;
     public bool CanAdminister => connected && !busy && IsSuperAdmin;
+    // Polling briefly clears connected between responses. Keep local form edits available;
+    // submitting the form still requires the fresh-snapshot CanAdminister guard.
+    public bool CanEditRestock => HasSession && polling is not null && IsSuperAdmin && !busy;
     public string StockKey {get;set;}="ARM_1";
     public string AddedUnits {get;set;}="1";
     public string NewLoginId {get;set;}="";
@@ -263,8 +267,10 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public DashboardViewModel(FactoryApiClient? client=null)
     {
         api=client ?? new();
+        // A background snapshot refresh is not a permission change. Report responses and
+        // downloaded PDFs remain valid while that unrelated poll is still in flight.
         Settlement=new(new SettlementService(api),()=>new Uri(ServerAddress),()=>AdminToken,
-            ()=>CanOpenManagement && connected,()=>SessionExpired?.Invoke());
+            ()=>CanOpenManagement,()=>SessionExpired?.Invoke());
         timer.Tick+=async(_,_)=>await RefreshAsync();
     }
     internal QrRoiViewModel? CreateQrViewer() =>
@@ -664,6 +670,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     private void NotifyAll()
     {
         Notify(nameof(CanOpenManagement));
+        Notify(nameof(CanEditRestock));
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
         Notify(nameof(StartUnavailableReason));
         foreach(var name in new[]{nameof(Cam1Status),nameof(Cam3Status),nameof(Cam4Status),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
