@@ -1,7 +1,7 @@
 name: Close merged PR review issues
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main, Alpha, Beta, Release]
     types: [closed]
   workflow_dispatch:
@@ -27,11 +27,14 @@ concurrency:
 
 jobs:
   close-review-issues:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Privileged event: execute only the trusted main code, never PR head code.
+      # Same-repository merges only: execute trusted main code, never PR head code.
       - name: Checkout trusted automation
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

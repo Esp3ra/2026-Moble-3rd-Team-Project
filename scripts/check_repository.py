@@ -68,6 +68,36 @@ def tag_stage(name: str) -> str:
     raise ValueError(f"Invalid stage version tag: {name}")
 
 
+def parse_tag_names(value: str) -> list[str]:
+    names = list(dict.fromkeys(re.split(r"[\s,]+", value.strip()))) if value.strip() else []
+    for name in names:
+        tag_stage(name)
+    return names
+
+
+def validate_remote_tag(name: str, expected_commit: str | None = None) -> str:
+    """Read the remote tag into isolated refs; never rewrite refs/tags or remote refs."""
+    stage = tag_stage(name)
+    if expected_commit is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", expected_commit):
+        raise ValueError("A tag push must identify its full event commit SHA.")
+    tag_ref = f"refs/mobot-policy/tags/{name}"
+    stage_ref = f"refs/mobot-policy/heads/{stage}"
+    # checkout may have replaced its local tag ref with the peeled event commit.
+    # Fetch failure must not fall back to a previously cached verification ref.
+    subprocess.run([
+        "git", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "origin",
+        f"+refs/tags/{name}:{tag_ref}", f"+refs/heads/{stage}:{stage_ref}",
+    ], check=True)
+    if git("cat-file", "-t", tag_ref) != "tag":
+        raise ValueError("Version milestones must use annotated remote tags.")
+    target = git("rev-parse", f"{tag_ref}^{{commit}}")
+    if expected_commit is not None and target != expected_commit.lower():
+        raise ValueError("The remote tag target differs from the tag push commit.")
+    subprocess.run(["git", "merge-base", "--is-ancestor", target, stage_ref], check=True)
+    print(f"Annotated remote tag {name} targets {target} in the {stage} history.")
+    return target
+
+
 def forbidden_file(name: str) -> bool:
     path = PurePosixPath(name)
     lower = name.lower()
@@ -101,15 +131,17 @@ def main() -> int:
         validate_pr(pr["base"]["ref"], pr["head"]["ref"], pr["head"]["repo"]["full_name"], [p for p in changed if p])
         subprocess.run(["git", "diff", "--check", f"{base_sha}...{head_sha}"], check=True)
         print(f"Same-repository PR policy passed: {pr['head']['ref']} -> {pr['base']['ref']}")
-    elif os.environ.get("GITHUB_REF_TYPE") == "tag":
+    elif os.environ.get("GITHUB_REF_TYPE") == "tag" and event_name != "workflow_dispatch":
         name = os.environ["GITHUB_REF_NAME"]
-        stage = tag_stage(name)
-        if git("cat-file", "-t", f"refs/tags/{name}") != "tag":
-            raise ValueError("Version milestones must use annotated tags.")
-        subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", f"origin/{stage}"], check=True)
-        print(f"Annotated tag {name} belongs to the {stage} history.")
+        expected_commit = os.environ["GITHUB_SHA"]
+        if git("rev-parse", "HEAD") != expected_commit.lower():
+            raise ValueError("The checkout HEAD differs from the tag push commit.")
+        validate_remote_tag(name, expected_commit)
     else:
         subprocess.run(["git", "diff", "--check"], check=True)
+        if event_name == "workflow_dispatch":
+            for name in parse_tag_names(os.environ.get("POLICY_TAG_NAMES", "")):
+                validate_remote_tag(name)
     print("Repository policy passed. No product build, runtime, DB or deployment validation is claimed.")
     return 0
 
