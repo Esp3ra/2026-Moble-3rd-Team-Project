@@ -105,6 +105,11 @@ Open Issue 자체가 Merge 버튼을 막지는 않습니다. 미해결 리뷰는
 GitHub의 `Closes #번호`는 기본 브랜치 대상 PR에 적용되므로, Alpha·Beta·Release의 검토 Issue에는 전용 자동화를 사용합니다.
 실패하면 Actions의 **Close merged PR review issues**를 확인합니다. 수동 실행 기본값은 dry run이며,
 실제 재처리는 PR 번호와 `dry_run=false`로 실행합니다. 자동화는 main 코드만 실행하고 PR head는 실행하지 않습니다.
+자동 실행은 동일 저장소 PR의 `pull_request: closed`를 사용하며, GitHub API로 실제 병합 여부와
+관리 대상 브랜치를 다시 확인합니다. 포크 PR·미병합 종료·조회 실패는 Issue를 변경하지 않습니다.
+이미 종료한 Issue는 재실행에서도 다시 수정하지 않으며, 공개 저장소의 `pull_request_target`
+이벤트 차단 정책을 완화할 필요가 없습니다. 공통 자동화 수정은 `main`과 PR을 받는
+`Alpha`·`Beta`·`Release`에 반영한 뒤 실제 병합 시 자동 시작 결과를 확인합니다.
 OWNER 직접 push에는 Merge 이벤트가 없으므로 완료 확인 후 관리자가 관련 Issue를 수동 종료합니다.
 
 ## 원격 보호 설정
