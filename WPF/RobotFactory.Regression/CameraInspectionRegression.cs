@@ -53,13 +53,13 @@ static partial class Program
                 screen.Arrange(new Rect(0, 0, 1800, 950));
                 screen.UpdateLayout();
                 await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.DataBind);
-                var label = (TextBlock)screen.FindName("OperatorInspectionContext");
-                Check(model.InspectionContext.Contains("현재 진행 회차") && label.Text == model.InspectionContext,
-                    $"worker view identifies the selected inspection as the running cycle: {model.InspectionContext}, {label.Text}");
+                var picker = (ListBox)screen.FindName("InspectionPicker");
+                Check(model.InspectionContext.Contains("현재 진행 회차") && Equals(picker.ToolTip, model.InspectionContext),
+                    $"worker view identifies the selected inspection as the running cycle: {model.InspectionContext}, {picker.ToolTip}");
                 wire.ActiveCycle = Guid.NewGuid();
                 await model.RefreshAsync();
                 await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.DataBind);
-                Check(model.InspectionContext.Contains("다른 회차") && label.Text == model.InspectionContext,
+                Check(model.InspectionContext.Contains("다른 회차") && Equals(picker.ToolTip, model.InspectionContext),
                     "cycle changes update context without changing the selected archived verdict");
                 Check(!model.CanDeleteImage, "an open order cannot offer archive deletion");
                 await model.DeleteImageAsync(new(new(wire.Order, wire.Cycle, wire.Second), wire.SecondArchive));
@@ -85,7 +85,8 @@ static partial class Program
 
             async Task<InspectionPhotoWindow> WaitForPhotoAsync()
             {
-                await Until(() => VisiblePhotos().Any());
+                await Until(() => VisiblePhotos().Any(window => window.IsLoaded));
+                await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 return VisiblePhotos().Single();
             }
 
@@ -176,6 +177,7 @@ static partial class Program
             {
                 host.Close();
                 model.Stop();
+                await screen.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             }
         }
     }

@@ -435,7 +435,10 @@ class Engine:
             message='검사 합격 저장 · IR2 이송 요청'
         elif self.arm_execution.taught:
             history(db,cycle,'INSPECTION_'+verdict,'검사 결과 저장 · 벨트 정차 유지',inspection_id=inspection_id)
-            if reasons==['PART_MISSING'] and inspection['attempt_number']==1:
+            if 'QR_MISMATCH' in reasons:
+                history(db,cycle,'INSPECTION_QR_MISMATCH','검사 QR이 배정된 팔레트와 다릅니다 · 현장 확인 필요',
+                        inspection_id=inspection_id)
+            elif reasons==['PART_MISSING'] and inspection['attempt_number']==1:
                 self.request_missing_rework(db,cycle,inspection,data,json.loads(order['spec']))
             return True
         elif (self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1
@@ -450,16 +453,30 @@ class Engine:
         return True
 
     def request_missing_rework(self,db,cycle,inspection,data,specification):
-        if data['qr_read']!=cycle['pallet_id']:return
+        def held(kind,message):
+            history(db,cycle,kind,message,inspection_id=inspection['inspection_id'])
+        if data['qr_read'] is None:
+            held('INSPECTION_QR_UNREADABLE','검사 QR 미판독 · 팔레트 QR의 위치와 가림을 확인하세요.')
+            return
+        if data['qr_read']!=cycle['pallet_id']:
+            held('INSPECTION_QR_MISMATCH','검사 QR이 배정된 팔레트와 다릅니다 · 현장 확인 필요')
+            return
         missing=[slot for slot,(key,_) in contracts.REWORK_SLOTS.items() if data[key]['observation']=='MISSING']
-        if len(missing)!=1 or not inspection['source_command_id']:return
+        if len(missing)!=1 or not inspection['source_command_id']:
+            held('REWORK_NOT_ELIGIBLE','자동 재조립은 최초 조립의 단일 부품 누락에만 가능합니다.')
+            return
         slot=missing[0]
         params=self.arm_execution.rework_params(specification,slot,inspection['inspection_id'],inspection['source_command_id'])
-        if params is None or not self.rework_at_ir1(db,cycle,params):return
+        if params is None:
+            held('REWORK_ROUTE_UNAVAILABLE','주문 사양과 누락 부위에 승인된 재조립 경로가 없습니다.')
+            return
+        if not self.rework_at_ir1(db,cycle,params):
+            held('INSPECTION_POSITION_UNVERIFIED','IR1 정차와 기존 조립 완료 증거를 확인할 수 없습니다.')
+            return
         code=specification[contracts.REWORK_SLOTS[slot][1]]
         extra=db.execute('SELECT available_units FROM V1_STOCK WHERE stock_key=?',(part_stock_key(code),)).fetchone()
         if not extra or extra[0]<1:
-            history(db,cycle,'REWORK_OUT_OF_STOCK','보충 부품 재고 부족 · 벨트 정차 유지',inspection_id=inspection['inspection_id'])
+            held('REWORK_OUT_OF_STOCK','보충 부품 재고 부족 · 벨트 정차 유지')
             return
         self.stage(db,cycle,'ASSEMBLING')
         command_id=self.queue(db,'ARM',cycle['cycle_id'],contracts.REWORK_ACTION,params)

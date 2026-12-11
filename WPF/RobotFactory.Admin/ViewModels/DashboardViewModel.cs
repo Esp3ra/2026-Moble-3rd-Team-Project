@@ -245,24 +245,33 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     public string NewDisplayName {get;set;}="";
     public string NewRole {get;set;}="ADMIN";
     public IReadOnlyList<string> Roles {get;}=["ADMIN","SUPER_ADMIN"];
+    public AdminOrderV1? OrderShownInDetails { get; private set; }
+
     public AdminOrderV1? SelectedOrder
     {
-        get=>selected;
+        get => selected;
         set
         {
-            if (publishingOrders) return;
-            if (value is not null && !Orders.Contains(value)) return;
-            var changed = selected?.OrderId != value?.OrderId;
-            selected = value;
-            if (changed)
-            {
-                ResetInspection();
-                ResetOrderHistory();
-            }
-            Notify();
-            Notify(nameof(HasSelectedOrder));
-            NotifyAll();
+            if (publishingOrders || (value is not null && !Orders.Contains(value))) return;
+            if (value is null && selected is null && OrderShownInDetails is not null) return;
+            SetSelectedOrder(value, value);
         }
+    }
+
+    private void SetSelectedOrder(AdminOrderV1? listSelection, AdminOrderV1? details)
+    {
+        var changed = selected?.OrderId != listSelection?.OrderId;
+        selected = listSelection;
+        OrderShownInDetails = details;
+        if (changed)
+        {
+            ResetInspection();
+            ResetOrderHistory();
+        }
+        Notify(nameof(SelectedOrder));
+        Notify(nameof(OrderShownInDetails));
+        Notify(nameof(HasSelectedOrder));
+        NotifyAll();
     }
     public DashboardViewModel(FactoryApiClient? client=null)
     {
@@ -293,6 +302,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         ClearReturnSession();Settlement.Clear();
         pollingGeneration++;timer.Stop();polling?.Cancel();polling?.Dispose();polling=null;connected=plantFresh=false;completedConveyorCycle=null;
+        PublishHeaderStatus(waiting: true);
         pendingQr=retryAfterNotFound=null;qrActionStatus=null;
         inspectionFrameBytes=null;
         frameStamps.Clear();qrFrameCount=0;qrDisplayFps=0;frameClock.Restart();Notify(nameof(QrCameraTitle));NotifyAll();
@@ -301,7 +311,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     {
         Stop();AdminToken="";IsSuperAdmin=false;Pallets.Clear();PalletRows.Clear();Stock.Clear();ResetAccounts();liveInspection=null;
         liveInspectionState = LiveInspectionState.Waiting;
+        liveInspectionRecovery = null;
         ClearOrderHistorySession();
+        previousInspection=observedInspection=null;
         Cam1=Cam3=Cam4=null;Cam1Status=Cam3Status=Cam4Status="카메라 연결 대기";
         Plant=null;ticketId=null;lastConnectedTime=null;requestIds.Clear();NotifyAll();
     }
@@ -316,6 +328,12 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         {
             liveInspection = null;
             liveInspectionState = LiveInspectionState.Waiting;
+            liveInspectionRecovery = null;
+        }
+        if (observedInspection is { } result && result.CycleId != plant.CycleId)
+        {
+            previousInspection = result;
+            observedInspection = null;
         }
         Plant=plant;
         plantFresh=true;
@@ -371,7 +389,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
                     UpdatePalletRows();
                     nextCursor = cursor;
                     pageCount = pages;
-                    PublishOrders(selectFirst: !ordersLoaded);
+                    PublishOrders(selectFirst: !ordersLoaded, retainOrderDetails: true);
                     ordersLoaded |= loadedOrders.Count > 0;
                 });
             }
@@ -445,7 +463,14 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
             ConnectionStatus=$"연결 끊김{lastStamp} · "+error.Message;
             if(error is HttpRequestException{StatusCode:HttpStatusCode.Unauthorized})SessionExpired?.Invoke();
         }
-        finally {refreshing=false;NotifyAll();}
+        finally
+        {
+            refreshing=false;
+            // Keep the last displayed header while this refresh temporarily blocks controls.
+            if (!cancellation.IsCancellationRequested)
+                PublishHeaderStatus();
+            NotifyAll();
+        }
     }
     private async Task LoadHistoryAsync(Uri server,CancellationToken cancellation)
     {
@@ -552,7 +577,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     private async Task ActAsync(string key,Func<Guid,CancellationToken,Task> action,bool plantOnly=false)
     {
         if(busy || polling is null || !(plantOnly?plantFresh:connected))return;
-        var cancellation=polling.Token;busy=true;NotifyAll();
+        var cancellation=polling.Token;busy=true;
+        ActionStatus="요청 전송 중 · 처리 결과를 확인하고 있습니다.";
+        NotifyAll();
         if(!requestIds.TryGetValue(key,out var id)){id=Guid.NewGuid();requestIds[key]=id;}
         try{await action(id,cancellation);cancellation.ThrowIfCancellationRequested();requestIds.Remove(key);await RefreshAsync();}
         catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
@@ -673,6 +700,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(CanEditRestock));
         foreach(var name in new[]{nameof(HeaderDevices),nameof(ProcessDetail),nameof(ProcessSteps)})Notify(name);
         Notify(nameof(StartUnavailableReason));
+        Notify(nameof(CycleBadges));
+        Notify(nameof(PreviousInspectionLabel));
+        Notify(nameof(OperatingModeLabel));
         foreach(var name in new[]{nameof(Cam1Status),nameof(Cam3Status),nameof(Cam4Status),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
         foreach(var name in new[]{nameof(Plant),nameof(Summary),nameof(CycleInfo),nameof(EnvironmentLabel),nameof(ConnectionStatus),nameof(ActionStatus),nameof(Alert),nameof(Inspection),nameof(InspectionSummary),nameof(QrSummary),nameof(CanAccept),nameof(CanCancel),nameof(CanStart),nameof(CanPause),nameof(CanResume),nameof(CanReadQr),nameof(CanSaveQr),nameof(CanLoadMore),nameof(CanAdminister),nameof(OrderCount),nameof(PalletCount)})Notify(name);
         Notify(nameof(OrderPagingStatus));
@@ -681,6 +711,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(CanViewImage));
         Notify(nameof(CanDeleteImage));
         Notify(nameof(InspectionContext));
+        Notify(nameof(InspectionScopeLabel));
         NotifyAccounts();
         NotifyReturn();Settlement.RefreshAccess();
     }

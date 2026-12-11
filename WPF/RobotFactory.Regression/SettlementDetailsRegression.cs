@@ -30,8 +30,8 @@ static partial class Program
             _=CreateManagementView(new DashboardViewModel(new FactoryApiClient(http)));
             var view=new SettlementView{DataContext=model};
             view.Measure(new Size(1000,900));view.Arrange(new Rect(0,0,1000,900));view.UpdateLayout();
-            Check(((TextBlock)view.FindName("SettlementSaveStatus")).Text.Contains(path),"save result is also present next to the save button");
-            Check(((TextBlock)view.FindName("SettlementPdfContents")).Text.Contains("그래프"),"PDF contents are shown before export");
+            Check(((TextBlock)view.FindName("SettlementStatus")).Text.Contains(path),"save result is shown in the existing report status");
+            Check(view.FindName("SettlementPdfContents") is null && view.FindName("SettlementSaveStatus") is null, "removed report footer is absent");
         }
         finally{Directory.Delete(folder,true);}
         foreach(var invalid in new[]{"negative","outside-period","too-many","partial"})

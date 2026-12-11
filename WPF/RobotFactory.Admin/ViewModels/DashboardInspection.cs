@@ -17,9 +17,29 @@ public sealed record InspectionSelection(Guid OrderId, Guid CycleId, Guid Inspec
         Guid.TryParse(result.InspectionId, out var inspection) && inspection == InspectionId;
 }
 
-public sealed record InspectionChoice(InspectionSelection Target, DateTimeOffset RecordedAt, string Message)
+public sealed record InspectionChoice(InspectionSelection Target, DateTimeOffset RecordedAt, string Message,
+    string Kind, int? AttemptNumber, string? Verdict = null, IReadOnlyList<string>? Reasons = null)
 {
-    public string Label => $"{RecordedAt.ToLocalTime():MM-dd HH:mm:ss} · {Message}";
+    public string Label => AttemptNumber is int number ? $"{number}차 검사" : "검사 기록";
+    public string Time => RecordedAt.ToLocalTime().ToString("HH:mm:ss");
+    public string VerdictLabel => DescribeVerdict(Verdict ?? Kind.Replace("INSPECTION_", ""), Reasons);
+
+    public static string DescribeVerdict(string verdict, IReadOnlyList<string>? reasons) => verdict switch
+    {
+        "PASS" => "합격",
+        "PART_MISSING" => "부품 누락",
+        "MISMATCH" when reasons?.Contains("QR_MISMATCH") == true && reasons.Contains("WRONG_PART") => "QR·부품 불일치",
+        "MISMATCH" when reasons?.Contains("QR_MISMATCH") == true => "QR 불일치",
+        "MISMATCH" when reasons?.Contains("WRONG_PART") == true => "부품 불일치",
+        "MISMATCH" => "불일치",
+        _ => "확인 필요"
+    };
+    public string Tone => Kind switch
+    {
+        "INSPECTION_PASS" => "Passed",
+        "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" => "Failed",
+        _ => "Review"
+    };
 }
 
 public sealed record InspectionArchiveTarget(InspectionSelection Inspection, Guid ArchiveId);
@@ -44,6 +64,7 @@ public sealed partial class DashboardViewModel
     private long inspectionRevision, inspectionRead, photoRead;
     private (CancellationToken Session, long InspectionRevision, long PhotoRead)? pendingPhotoRead;
     private bool publishingInspectionChoices, pinnedInspection;
+    private readonly Dictionary<InspectionSelection, InspectionV1> inspectionMetadata = new();
     private string inspectionStatus = "검사 결과 대기";
     private string? photoStatus;
     public ObservableCollection<InspectionChoice> InspectionChoices { get; } = [];
@@ -54,7 +75,7 @@ public sealed partial class DashboardViewModel
         set
         {
             if (publishingInspectionChoices || value is null || value.Target == inspectionTarget) return;
-            if (!InspectionChoices.Contains(value)) return;
+            if (!InspectionChoices.Any(choice => choice.Target == value.Target)) return;
             pinnedInspection = true;
             SelectInspection(value.Target);
             _ = ReadChosenInspectionAsync();
@@ -62,6 +83,15 @@ public sealed partial class DashboardViewModel
     }
 
     public string InspectionStatus => inspectionStatus;
+    public string InspectionScopeLabel => selected switch
+    {
+        null => "선택된 주문 없음",
+        { FactoryStatus: "COMPLETED" or "ERROR_DELIVERED" } => "완료 회차",
+        { CycleId: null } => "회차 미배정",
+        { CycleId: var cycle } when plantFresh && Plant?.CycleId == cycle => "현재 회차",
+        _ => "선택 주문 회차"
+    };
+
     public string InspectionContext
     {
         get
@@ -111,6 +141,7 @@ public sealed partial class DashboardViewModel
         Notify(nameof(SelectedInspectionChoice));
         Notify(nameof(InspectionStatus));
         Notify(nameof(InspectionContext));
+        Notify(nameof(InspectionScopeLabel));
         Notify(nameof(InspectionPhotoStatus));
         Notify(nameof(InspectionDetails));
         Notify(nameof(Inspection));
@@ -132,6 +163,7 @@ public sealed partial class DashboardViewModel
     private void ResetInspection()
     {
         pinnedInspection = false;
+        inspectionMetadata.Clear();
         PublishInspectionChoices([]);
         SelectInspection(null);
     }
@@ -143,13 +175,25 @@ public sealed partial class DashboardViewModel
         {
             // Rework points to the preceding attempt; recovery records may still
             // be the only retained link to a historical inspection.
-            if (row.Kind is "INSPECTION_WHILE_HELD" or "REWORK_REQUESTED" ||
+            if (row.Kind is "INSPECTION_WHILE_HELD" or "REWORK_REQUESTED" or "INSPECTION_RECAPTURE_REQUESTED" ||
                 !Guid.TryParse(row.OrderId, out var order) || !Guid.TryParse(row.CycleId, out var cycle) ||
                 !Guid.TryParse(row.InspectionId, out var inspection)) continue;
-            choices.Add(new(new(order, cycle, inspection), row.RecordedAt, row.Message));
+            choices.Add(new(new(order, cycle, inspection), row.RecordedAt, row.Message, row.Kind, null));
         }
+        // A hold record may carry the same ID. Prefer the recorded verdict for its row.
+        var displayed = choices.GroupBy(choice => choice.Target)
+            .Select(group => group.FirstOrDefault(choice => IsInspectionVerdictKind(choice.Kind)) ?? group.First())
+            .OrderByDescending(choice => choice.RecordedAt)
+            .ThenByDescending(choice => choice.Target.InspectionId)
+            .ToArray();
+        displayed = displayed.Select(choice => choice with
+        {
+            AttemptNumber = inspectionMetadata.GetValueOrDefault(choice.Target)?.AttemptNumber,
+            Verdict = inspectionMetadata.GetValueOrDefault(choice.Target)?.Verdict,
+            Reasons = inspectionMetadata.GetValueOrDefault(choice.Target)?.Reasons
+        }).ToArray();
         publishingInspectionChoices = true;
-        try { Replace(InspectionChoices, choices.DistinctBy(choice => choice.Target)); }
+        try { Replace(InspectionChoices, displayed); }
         finally { publishingInspectionChoices = false; }
 
         if (!pinnedInspection && inspectionTarget != InspectionChoices.FirstOrDefault()?.Target)
@@ -158,7 +202,9 @@ public sealed partial class DashboardViewModel
             Notify(nameof(SelectedInspectionChoice));
     }
 
-    private static bool IsInspectionVerdict(HistoryV1 row) => row.Kind is
+    private static bool IsInspectionVerdict(HistoryV1 row) => IsInspectionVerdictKind(row.Kind);
+
+    private static bool IsInspectionVerdictKind(string kind) => kind is
         "INSPECTION_PASS" or "INSPECTION_PART_MISSING" or "INSPECTION_MISMATCH" or "INSPECTION_INDETERMINATE";
 
     private async Task ReadChosenInspectionAsync()
@@ -178,7 +224,29 @@ public sealed partial class DashboardViewModel
                 photoStatus = null;
             }
             Inspection = result;
+            inspectionMetadata[target] = result;
             inspectionStatus = "";
+            PublishInspectionChoices(historyRows);
+            foreach (var choice in InspectionChoices.ToArray())
+            {
+                if (inspectionMetadata.ContainsKey(choice.Target)) continue;
+                try
+                {
+                    var detail = await ReadInspectionAsync(new Uri(ServerAddress), choice.Target, ct);
+                    if (revision != inspectionRevision || read != inspectionRead || ct.IsCancellationRequested) return;
+                    inspectionMetadata[choice.Target] = detail;
+                }
+                catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized) { throw; }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // A timeout in an older result must not invalidate the selected inspection.
+                }
+                catch (Exception error) when (error is HttpRequestException or JsonException or IOException)
+                {
+                    // An unavailable older result keeps the neutral "검사 기록" label.
+                }
+            }
+            PublishInspectionChoices(historyRows);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
@@ -226,15 +294,25 @@ public sealed partial class DashboardViewModel
             ct.ThrowIfCancellationRequested();
             if (Plant?.CycleId != cycleId) return;
             liveInspection = null;
+            liveInspectionRecovery = null;
             liveInspectionState = state;
         }
-        if (order is null) { PublishWaiting(LiveInspectionState.Waiting); return; }
+        if (order is null)
+        {
+            PublishWaiting(LiveInspectionState.Waiting);
+            return;
+        }
+        HistoryV1? recoveryCandidate = null;
         InspectionSelection? target = null;
         cursor = null;
         cursors.Clear();
         do
         {
             var page = await ReadHistoryPageAsync(server, order.OrderId, cursor, ct);
+            recoveryCandidate ??= page.Events.OrderByDescending(row => row.RecordedAt)
+                .FirstOrDefault(row => row.CycleId == cycleId && row.InspectionId is not null &&
+                    row.Kind is ("INSPECTION_QR_UNREADABLE" or "INSPECTION_QR_MISMATCH" or
+                    "INSPECTION_POSITION_UNVERIFIED" or "REWORK_NOT_ELIGIBLE" or "REWORK_ROUTE_UNAVAILABLE" or "REWORK_OUT_OF_STOCK"));
             var row = page.Events.OrderByDescending(row => row.RecordedAt)
                 .ThenByDescending(row => row.RecordId, StringComparer.Ordinal)
                 .FirstOrDefault(row => row.CycleId == cycleId &&
@@ -258,7 +336,9 @@ public sealed partial class DashboardViewModel
         if (Plant?.CycleId == cycleId)
         {
             liveInspection = result;
+            observedInspection = result;
             liveInspectionState = LiveInspectionState.Ready;
+            liveInspectionRecovery = recoveryCandidate?.InspectionId == result.InspectionId ? recoveryCandidate : null;
         }
     }
 

@@ -30,18 +30,19 @@ static partial class Program
                 "selected reinspection supplies its correlated metadata");
             Check(await view.InspectionImageAsync() is { Image.PixelWidth: 12 }, "reinspection JPEG");
             var screen = CreateManagementView(view);
-            var inspectionDetails = (Expander)screen.FindName("InspectionDetailsExpander");
-            inspectionDetails.IsExpanded = true;
             screen.Measure(new Size(1500, 950));
             screen.Arrange(new Rect(0, 0, 1500, 950));
             screen.UpdateLayout();
             await screen.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-            var picker = (ComboBox)screen.FindName("InspectionPicker");
+            var picker = (ListBox)screen.FindName("InspectionPicker");
             var details = (TextBlock)screen.FindName("InspectionEvidenceDetails");
-            var photoState = (TextBlock)screen.FindName("InspectionPhotoState");
+            var evidence = (Expander)screen.FindName("InspectionEvidence");
+            Check(!evidence.IsExpanded, "inspection identifiers start collapsed");
+            evidence.IsExpanded = true;
             var photoButton = (Button)screen.FindName("OpenInspectionPhoto");
-            Check(Equals(picker.SelectedItem, view.SelectedInspectionChoice) && picker.Items.Count == 2 &&
-                details.Text.Contains(wire.Rework.ToString()) && photoButton.IsEnabled, $"inspection screen binds selection, details and photo action: {picker.SelectedItem}, {picker.Items.Count}, {details.Text}, {photoButton.IsEnabled}");
+            Check(Equals(picker.SelectedItem, view.SelectedInspectionChoice) && picker.Items.Count == 2 && view.InspectionChoices[0] is { AttemptNumber: 2, VerdictLabel: "합격" } &&
+                view.InspectionChoices[1] is { AttemptNumber: 1, VerdictLabel: "부품 누락" } &&
+                picker.Visibility == Visibility.Visible && picker.ActualHeight > 0 && details.Text.Contains(wire.Rework.ToString()) && photoButton.IsEnabled, $"inspection screen binds selection, details and photo action: {picker.SelectedItem}, {picker.Items.Count}, {details.Text}, {photoButton.IsEnabled}");
             var earlier = view.InspectionChoices.Single(item => item.Target.InspectionId == wire.First);
             picker.SelectedItem = earlier;
             await Until(() => view.Inspection?.InspectionId == wire.First.ToString());
@@ -96,7 +97,7 @@ static partial class Program
             view.SelectedInspectionChoice = earlier;
             view.SelectedInspectionChoice = later;
             await Until(() => view.Inspection?.InspectionId == wire.Second.ToString());
-            Check(view.InspectionPhotoStatus == "보관 사진 없음" && photoState.Text == "보관 사진 없음" &&
+            Check(view.InspectionPhotoStatus == "보관 사진 없음" && Equals(photoButton.ToolTip, "보관 사진 없음") &&
                 !photoButton.IsEnabled, "inspection without any photo is reflected in the actual screen");
 
             Check(view.PalletRows.Single(row => row.Pallet.PalletId == "P-1").StateLabel == "작업자 회수 대기" &&
@@ -192,12 +193,16 @@ static partial class Program
         public int Units, AccountGets;
         public Guid? DeletedArchive;
         public string? RoleAccount;
-        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory;
+        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory, HideFirstInspection, FailFirstInspection;
         public string OrderStatus = "COMPLETED";
+        public string LatestVerdict = "PASS";
+        public List<string> LatestReasons = [];
         public Guid? ActiveCycle;
         public HttpStatusCode PhotoResponse = HttpStatusCode.OK;
         public int PhotoReads;
         public TaskCompletionSource? HoldFirstPhoto;
+        public TaskCompletionSource? HoldFirstMetadata;
+        public bool TimeoutFirstMetadata, MetadataWaiting;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -213,10 +218,11 @@ static partial class Program
                 var events = new List<HistoryV1>
                 {
                     new(secondRecord.ToString(), Order.ToString(), Cycle.ToString(), null, Second.ToString(),
-                        RecordedAt.AddSeconds(1), "INSPECTING", "INSPECTION_PASS", "재검사 통과"),
+                        RecordedAt.AddSeconds(1), "INSPECTING", "INSPECTION_" + LatestVerdict, "재검사 통과"),
                     new(firstRecord.ToString(), Order.ToString(), Cycle.ToString(), null, First.ToString(),
                         RecordedAt, "INSPECTING", "INSPECTION_PART_MISSING", "초회 부품 누락")
                 };
+                if (HideFirstInspection) events.RemoveAll(row => row.InspectionId == First.ToString());
                 if (ReferenceOnlyHistory)
                     events.Insert(0, new(Guid.NewGuid().ToString(), Order.ToString(), Cycle.ToString(),
                         Rework.ToString(), First.ToString(), RecordedAt.AddSeconds(2), "INSPECTING", "REWORK_REQUESTED", "이전 검사를 참조하는 재작업 요청"));
@@ -229,10 +235,19 @@ static partial class Program
                 var archive = first ? FirstArchive : SecondArchive;
                 var noImage = !first && SecondHasNoImage;
                 var hasArchive = !noImage && archive != DeletedArchive;
+                if (!path.EndsWith("/image") && first && HoldFirstMetadata is { } metadata)
+                {
+                    MetadataWaiting = true;
+                    await metadata.Task.WaitAsync(ct);
+                }
+                if (!path.EndsWith("/image") && first && TimeoutFirstMetadata)
+                    throw new TaskCanceledException("older inspection timeout");
+                if (!path.EndsWith("/image") && first && FailFirstInspection)
+                    return new(HttpStatusCode.ServiceUnavailable);
                 if (!path.EndsWith("/image"))
                     return Json(new InspectionV1(Order.ToString(), id.ToString(),
                         !first && RejectSecondIdentity ? Guid.NewGuid().ToString() : Cycle.ToString(), "P-2",
-                        first ? "PART_MISSING" : "PASS", first ? ["PART_MISSING"] : [], first ? null : 3,
+                        first ? "PART_MISSING" : LatestVerdict, first ? ["PART_MISSING"] : LatestReasons, first ? null : 3,
                         noImage ? null : RecordedAt, null, noImage ? null : $"frame-{id}",
                         hasArchive ? archive.ToString() : null, first ? 1 : 2,
                         first ? null : First.ToString(), first ? null : Rework.ToString()));

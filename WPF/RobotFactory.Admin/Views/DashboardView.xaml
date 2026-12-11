@@ -4,7 +4,6 @@
    <RowDefinition Height="0" />
    <RowDefinition Height="98" />
    <RowDefinition Height="*" />
-   <RowDefinition Height="24" />
   </Grid.RowDefinitions>
   <Grid Grid.Row="1" Margin="0,0,0,10">
    <Grid.ColumnDefinitions>
@@ -34,11 +33,6 @@
     </ItemsControl>
    </Border>
    <Border Grid.Column="1" x:Name="ProcessStatusCard" Style="{StaticResource Card}" Padding="10,6" Margin="10,0,0,0">
-    <Grid>
-     <Grid.RowDefinitions>
-      <RowDefinition Height="*" />
-      <RowDefinition Height="Auto" />
-     </Grid.RowDefinitions>
      <ItemsControl ItemsSource="{Binding ProcessSteps}">
       <ItemsControl.ItemsPanel>
        <ItemsPanelTemplate>
@@ -63,16 +57,11 @@
            </Style.Triggers>
           </Style>
          </Border.Style>
-         <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextAlignment="Center" />
+         <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextAlignment="Center" VerticalAlignment="Center" />
         </Border>
        </DataTemplate>
       </ItemsControl.ItemTemplate>
      </ItemsControl>
-     <WrapPanel Grid.Row="1" Margin="4,4,0,0">
-      <TextBlock Text="{Binding CycleInfo}" FontSize="11" Margin="0,0,18,0" />
-      <TextBlock Text="{Binding ProcessDetail}" FontSize="12" />
-     </WrapPanel>
-    </Grid>
    </Border>
   </Grid>
   <Grid Grid.Row="2" x:Name="WorkspaceGrid">
@@ -91,8 +80,7 @@
      </Grid.RowDefinitions>
      <StackPanel>
       <TextBlock Text="{Binding OrderCount}" Style="{StaticResource Heading}" FontSize="14" TextWrapping="Wrap" />
-      <TextBlock Text="회사명·주문 ID·사양" FontSize="11" Margin="0,3,0,0" />
-      <TextBox Text="{Binding OrderSearch,UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="불러온 주문 검색" FontSize="12" />
+      <TextBox Text="{Binding OrderSearch,UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="불러온 주문 검색" FontSize="12" Margin="0,6,0,0" ToolTip="회사명·주문 ID·사양" />
       <ComboBox ItemsSource="{Binding OrderStates}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding OrderState}" AutomationProperties.Name="주문 상태" FontSize="12" Margin="0,4" />
      </StackPanel>
      <ListBox x:Name="OrderList" Grid.Row="1" ItemsSource="{Binding Orders}" SelectedItem="{Binding SelectedOrder,Mode=TwoWay}" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" BorderThickness="0">
@@ -109,43 +97,49 @@
      </ListBox>
      <StackPanel Grid.Row="2">
       <Button Content="주문 더 보기" Click="More_Click" IsEnabled="{Binding CanLoadMore}" FontSize="12" Margin="0,3" />
-      <TextBlock Text="{Binding OrderPagingStatus}" FontSize="11" TextWrapping="Wrap" />
      </StackPanel>
     </Grid>
    </Border>
    <Grid Grid.Column="1" Margin="0,0,10,0" x:Name="SelectedOrderColumn">
     <Grid.RowDefinitions>
-     <RowDefinition Height="Auto" MaxHeight="340" />
+     <RowDefinition Height="334" />
      <RowDefinition Height="*" />
     </Grid.RowDefinitions>
-    <Border Style="{StaticResource Card}">
+    <Border x:Name="SelectedOrderCard" Style="{StaticResource Card}">
      <DockPanel>
       <StackPanel DockPanel.Dock="Bottom">
-       <Button x:Name="OpenOrderHistory" Content="주문 상세·이력 보기" Click="OrderHistory_Click" IsEnabled="{Binding HasSelectedOrder}" Margin="0,5" />
        <Grid x:Name="SelectedOrderActions" Margin="0,4,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
         <Button x:Name="AcceptOrderButton" Content="제작 수락" Click="Accept_Click" IsEnabled="{Binding CanAccept}" FontSize="12" MinHeight="36" Margin="0,0,4,0" Background="#E7F0FF" Foreground="#174E9A" />
         <Button x:Name="CancelOrderButton" Grid.Column="1" Content="주문 취소" Click="Cancel_Click" IsEnabled="{Binding CanCancel}" FontSize="12" MinHeight="36" Margin="4,0,0,0" ToolTip="팔레트 배출 전 주문만 취소할 수 있습니다." />
        </Grid>
+       <Button Content="{Binding StartButtonText}" Click="StartProcess_Click" IsEnabled="{Binding CanStart}" ToolTip="{Binding StartUnavailableReason}" Margin="0,6,0,0" />
       </StackPanel>
-      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="SelectedOrderDetails">
+       <TextBlock Text="선택 주문" Style="{StaticResource Heading}" />
+       <TextBlock Text="선택된 주문 없음" FontSize="12" Foreground="{DynamicResource Muted}">
+        <TextBlock.Style><Style TargetType="TextBlock">
+         <Setter Property="Visibility" Value="Collapsed" />
+         <Style.Triggers><DataTrigger Binding="{Binding OrderShownInDetails}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+        </Style></TextBlock.Style>
+       </TextBlock>
        <StackPanel>
-        <TextBlock Text="선택 주문" Style="{StaticResource Heading}" />
-        <TextBlock Text="{Binding SelectedOrder.Company}" FontWeight="Bold" />
-        <TextBlock Text="{Binding SelectedOrder.ModelName}" />
-        <TextBlock Text="{Binding SelectedOrder.State}" Margin="0,5" />
-        <TextBlock Text="{Binding SelectedOrder.Destination}" FontSize="13" />
-        <Expander Header="연락처·주문 식별 정보" Margin="0,6">
-         <StackPanel>
-          <TextBlock Text="{Binding SelectedOrder.Phone}" />
-          <TextBlock Text="{Binding SelectedOrder.Address}" />
-          <TextBlock Text="{Binding SelectedOrder.OrderId}" FontSize="11" />
-          <TextBlock Text="{Binding SelectedOrder.CycleId, StringFormat='주문 회차 · {0}', TargetNullValue='회차 미배정'}" FontSize="11" />
-          <TextBlock Text="{Binding SelectedOrder.ReceivedTime}" FontSize="12" />
-         </StackPanel>
-        </Expander>
+        <StackPanel.Style><Style TargetType="StackPanel">
+         <Style.Triggers><DataTrigger Binding="{Binding OrderShownInDetails}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+        </Style></StackPanel.Style>
+        <TextBlock Text="{Binding OrderShownInDetails.Company}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.Company}" FontWeight="Bold" />
+        <TextBlock Text="{Binding OrderShownInDetails.ModelName}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.ModelName}" />
+        <TextBlock Text="{Binding OrderShownInDetails.State}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.State}" Margin="0,5" />
+        <TextBlock Text="{Binding OrderShownInDetails.Destination}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.Destination}" FontSize="13" />
+        <StackPanel Margin="0,6,0,0" TextBlock.FontSize="12">
+         <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.Phone}"><Run Text="연락처  " FontWeight="SemiBold" /><Run Text="{Binding OrderShownInDetails.Phone, Mode=OneWay, FallbackValue='—', TargetNullValue='—'}" /></TextBlock>
+         <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.Address}"><Run Text="주소  " FontWeight="SemiBold" /><Run Text="{Binding OrderShownInDetails.Address, Mode=OneWay, FallbackValue='—', TargetNullValue='—'}" /></TextBlock>
+         <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.OrderId}"><Run Text="주문 ID  " FontWeight="SemiBold" /><Run Text="{Binding OrderShownInDetails.OrderId, Mode=OneWay, FallbackValue='—', TargetNullValue='—'}" /></TextBlock>
+         <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.CycleId}"><Run Text="회차  " FontWeight="SemiBold" /><Run Text="{Binding OrderShownInDetails.CycleId, Mode=OneWay, FallbackValue='—', TargetNullValue='—'}" /></TextBlock>
+         <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding OrderShownInDetails.ReceivedTime}"><Run Text="접수 시각  " FontWeight="SemiBold" /><Run Text="{Binding OrderShownInDetails.ReceivedTime, Mode=OneWay, FallbackValue='—', TargetNullValue='—'}" /></TextBlock>
+        </StackPanel>
        </StackPanel>
-      </ScrollViewer>
+      </StackPanel>
      </DockPanel>
     </Border>
     <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,10,0,0">
@@ -157,7 +151,7 @@
        <RowDefinition Height="Auto" />
       </Grid.RowDefinitions>
       <TextBlock Text="{Binding PalletCount}" Style="{StaticResource Heading}" />
-      <Grid Grid.Row="1" Margin="6,0,6,4" TextBlock.FontSize="12" TextBlock.Foreground="{StaticResource Muted}">
+      <Grid Grid.Row="1" Margin="6,0,6,4" TextBlock.FontSize="12" TextBlock.Foreground="{DynamicResource Muted}">
        <Grid.ColumnDefinitions>
         <ColumnDefinition Width="84" />
         <ColumnDefinition />
@@ -170,7 +164,7 @@
       <ListBox x:Name="PalletList" Grid.Row="2" ItemsSource="{Binding PalletRows}" SelectedItem="{Binding SelectedReturnPallet,Mode=TwoWay}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
        <ListBox.ItemTemplate>
         <DataTemplate>
-         <Grid MinHeight="27" Margin="2,0">
+         <Grid MinHeight="22" Margin="2,0">
           <Grid.ColumnDefinitions>
            <ColumnDefinition Width="84" />
            <ColumnDefinition />
@@ -183,17 +177,20 @@
           <TextBlock Text="{Binding Pallet.PalletId}" FontSize="13" FontWeight="SemiBold" />
           <TextBlock Grid.Column="1" Text="{Binding StateLabel}" Foreground="{Binding StateColor}" TextWrapping="Wrap" FontSize="12" Margin="0,0,4,0" />
           <TextBlock Grid.Column="2" Text="{Binding Pallet.UpdatedTime}" TextAlignment="Right" FontSize="12" />
-          <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding Assignment}" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource Muted}" />
+          <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="{Binding Assignment}" TextWrapping="Wrap" FontSize="10" Foreground="{DynamicResource Muted}" />
          </Grid>
         </DataTemplate>
        </ListBox.ItemTemplate>
       </ListBox>
       <StackPanel x:Name="PalletRecoveryPanel" Grid.Row="3" Margin="0,8,0,0">
-       <TextBlock Text="하역 후 작업자가 실제로 회수·재적재합니다." FontSize="12" />
-       <Border Background="#F3F6FA" Padding="8" Margin="0,8,0,0">
+       <Border Background="#F3F6FA" Padding="8">
         <StackPanel>
          <TextBlock Text="팔레트 회수 등록" FontWeight="SemiBold" />
-         <TextBlock Text="{Binding PalletReturnStatus}" FontSize="11" TextWrapping="Wrap" />
+         <TextBlock Text="{Binding PalletReturnStatus}" FontSize="11" TextWrapping="Wrap">
+          <TextBlock.Style><Style TargetType="TextBlock">
+           <Style.Triggers><DataTrigger Binding="{Binding PalletReturnStatus}" Value="회수 대기 팔레트를 선택하세요."><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+          </Style></TextBlock.Style>
+         </TextBlock>
          <Button x:Name="RefreshPalletReturnContext" Content="회수 상태 다시 조회" Click="RefreshPalletReturnContext_Click" IsEnabled="{Binding CanRefreshPalletReturnContext}">
           <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
            <Setter Property="Visibility" Value="Collapsed" />
@@ -219,8 +216,6 @@
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto" MinHeight="34" />
       <RowDefinition Height="*" />
-      <RowDefinition Height="98" />
-      <RowDefinition Height="54" />
      </Grid.RowDefinitions>
      <TextBlock Text="실시간 카메라 관제" Style="{StaticResource Heading}" FontSize="17" />
      <Grid x:Name="CameraGrid" Grid.Row="1" IsVisibleChanged="CameraGrid_VisibilityChanged">
@@ -245,7 +240,7 @@
         </Grid>
        </DockPanel>
       </Border>
-      <Border Grid.Row="0" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,0,5">
+      <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Style="{StaticResource Card}">
        <DockPanel>
         <TextBlock DockPanel.Dock="Top" Text="{Binding InspectionCameraTitle}" FontWeight="SemiBold" />
         <Grid Background="#E7EDF3">
@@ -258,7 +253,7 @@
         </Grid>
        </DockPanel>
       </Border>
-      <Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource Card}">
+      <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,5,0">
        <DockPanel>
         <TextBlock DockPanel.Dock="Top" Text="CAM 04 · 전체 관제" FontWeight="SemiBold" />
         <Grid Background="#E7EDF3">
@@ -268,117 +263,259 @@
        </DockPanel>
       </Border>
      </Grid>
-     <StackPanel Grid.Row="2">
-      <ScrollViewer Height="44" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,6,0,0">
-       <TextBlock x:Name="QrStatusText" Text="{Binding QrSummary}" FontSize="15" FontWeight="SemiBold" Margin="0" />
-      </ScrollViewer>
-      <TextBlock Text="{Binding SelectedOrder.ModelName, StringFormat='선택 주문 사양 · {0}'}" FontSize="15" Visibility="Collapsed" />
-      <Button x:Name="RetryQrFailure" Content="QR 오류 재시도" Click="RetryQrFailure_Click" FontSize="12" Margin="0,6,0,0" HorizontalAlignment="Left">
-       <Button.Style>
-        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-         <Setter Property="Visibility" Value="Collapsed" /><Setter Property="IsEnabled" Value="False" />
-         <Style.Triggers>
-          <DataTrigger Binding="{Binding CanReadQr}" Value="True">
-           <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
-           <Setter Property="ToolTip" Value="QR 위치를 확인한 뒤 다시 판독합니다." />
-          </DataTrigger>
-          <DataTrigger Binding="{Binding CanSaveQr}" Value="True">
-           <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
-           <Setter Property="ToolTip" Value="이미 읽은 QR을 유지하고 팔레트 배정 저장만 다시 시도합니다." />
-          </DataTrigger>
-         </Style.Triggers>
-        </Style>
-       </Button.Style>
-      </Button>
-     </StackPanel>
-     <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,6">
-      <TextBlock x:Name="OperationFeedbackText" Text="{Binding ActionStatus}" TextWrapping="Wrap" FontSize="12" Margin="0" Foreground="{StaticResource Muted}" />
-     </ScrollViewer>
     </Grid>
    </Border>
    <Border Grid.Column="3" x:Name="OperatorInfoCard" Style="{StaticResource Card}">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <StackPanel>
+    <StackPanel>
       <TextBlock Text="작업자 안내" Style="{StaticResource Heading}" />
-      <GroupBox Header="선택 주문 검사 결과">
-       <StackPanel Margin="10">
-        <TextBlock x:Name="OperatorInspectionContext" Text="{Binding InspectionContext}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6" />
-        <TextBlock Text="{Binding InspectionStatus}" FontSize="12" />
-        <TextBlock Text="{Binding InspectionSummary}" FontWeight="SemiBold" />
-        <TextBlock Text="{Binding InspectionPhotoStatus}" FontSize="12" Margin="0,6" />
-        <Button x:Name="OpenInspectionPhoto" Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}" />
-        <Expander x:Name="InspectionDetailsExpander" Header="검사 상세·이력" Margin="0,8,0,0">
-         <StackPanel>
-          <TextBlock x:Name="ManagementInspectionContext" Text="{Binding InspectionContext}" FontSize="12" TextWrapping="Wrap" />
-          <ComboBox x:Name="InspectionPicker" ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}" AutomationProperties.Name="검사 선택" DisplayMemberPath="Label" Margin="0,4,0,8" FontSize="12" />
-          <TextBlock x:Name="InspectionEvidenceDetails" Text="{Binding InspectionDetails}" TextWrapping="Wrap" FontSize="12" Margin="0,6" />
-          <TextBlock x:Name="InspectionPhotoState" Text="{Binding InspectionPhotoStatus}" TextWrapping="Wrap" FontSize="12" />
-         </StackPanel>
-        </Expander>
-       </StackPanel>
-      </GroupBox>
-      <GroupBox x:Name="StockSummaryWidget" Header="부품별 가용 재고" Margin="0,12,0,0">
-       <StackPanel Margin="10">
-        <TextBlock Text="{Binding StockStatus}" FontSize="11" TextWrapping="Wrap" />
-        <ItemsControl ItemsSource="{Binding Stock}">
+      <GroupBox x:Name="CurrentCycleGroup" Style="{StaticResource SectionCard}" Header="현재 회차" Margin="0,0,0,8" ToolTip="{Binding ActionStatus}">
+       <StackPanel Margin="8">
+        <ItemsControl ItemsSource="{Binding CycleBadges}">
          <ItemsControl.ItemTemplate>
           <DataTemplate>
-           <Grid Margin="0,6">
-            <Grid.ColumnDefinitions>
-             <ColumnDefinition />
-             <ColumnDefinition Width="110" />
-            </Grid.ColumnDefinitions>
-            <TextBlock Text="{Binding StockKey}" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" TextAlignment="Right" />
+           <Grid Margin="0,2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /><ColumnDefinition Width="64" /></Grid.ColumnDefinitions>
+            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Border Grid.Column="1" Style="{DynamicResource StatusBadge}" Margin="4,0">
+             <TextBlock Text="{Binding Status}" HorizontalAlignment="Center" TextWrapping="Wrap" />
+            </Border>
+            <TextBlock Grid.Column="2" Text="{Binding Time}" FontSize="11" VerticalAlignment="Center" TextAlignment="Right" />
            </Grid>
           </DataTemplate>
          </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <TextBlock Text="수량은 서버 조회값입니다. 팔 부품은 좌우 공용입니다." FontSize="12" Margin="0,8,0,0" />
+        <TextBlock x:Name="QrStatusText" Text="{Binding QrSummary}" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding QrSummary}">
+         <TextBlock.Style><Style TargetType="TextBlock">
+          <Setter Property="Visibility" Value="Collapsed" />
+          <Style.Triggers>
+           <DataTrigger Binding="{Binding CanReadQr}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+           <DataTrigger Binding="{Binding CanSaveQr}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+          </Style.Triggers>
+         </Style></TextBlock.Style>
+        </TextBlock>
+        <TextBlock Text="{Binding PreviousInspectionLabel}" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,4,0,0">
+         <TextBlock.Style><Style TargetType="TextBlock">
+          <Style.Triggers><DataTrigger Binding="{Binding PreviousInspectionLabel}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+         </Style></TextBlock.Style>
+        </TextBlock>
+        <Button x:Name="RetryQrFailure" Content="QR 오류 재시도" Click="RetryQrFailure_Click" FontSize="12" Margin="0,6,0,0" HorizontalAlignment="Left">
+         <Button.Style>
+          <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+           <Setter Property="Visibility" Value="Collapsed" /><Setter Property="IsEnabled" Value="False" />
+           <Style.Triggers>
+            <DataTrigger Binding="{Binding CanReadQr}" Value="True">
+             <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
+             <Setter Property="ToolTip" Value="QR 위치를 확인한 뒤 다시 판독합니다." />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding CanSaveQr}" Value="True">
+             <Setter Property="Visibility" Value="Visible" /><Setter Property="IsEnabled" Value="True" />
+             <Setter Property="ToolTip" Value="이미 읽은 QR을 유지하고 팔레트 배정 저장만 다시 시도합니다." />
+            </DataTrigger>
+           </Style.Triggers>
+          </Style>
+         </Button.Style>
+        </Button>
        </StackPanel>
       </GroupBox>
-     </StackPanel>
-    </ScrollViewer>
+      <GroupBox Style="{StaticResource SectionCard}">
+       <GroupBox.Header>
+        <DockPanel>
+         <Border DockPanel.Dock="Right" Background="{DynamicResource PanelSurface}" CornerRadius="4" Padding="5,2" Margin="6,0,0,0">
+          <TextBlock Text="{Binding InspectionScopeLabel}" FontSize="11" Foreground="{DynamicResource Muted}" ToolTip="{Binding InspectionContext}" />
+         </Border>
+         <TextBlock Text="선택 주문 검사" FontWeight="SemiBold" />
+        </DockPanel>
+       </GroupBox.Header>
+       <StackPanel Margin="8">
+        <ListBox x:Name="InspectionPicker" ItemsSource="{Binding InspectionChoices}" SelectedItem="{Binding SelectedInspectionChoice,Mode=TwoWay}"
+                 AutomationProperties.Name="검사 이력" AutomationProperties.HelpText="{Binding InspectionContext}" ToolTip="{Binding InspectionContext}"
+                 BorderThickness="0" Background="Transparent" Padding="0" MaxHeight="155"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+         <ListBox.Style><Style TargetType="ListBox">
+          <Style.Triggers><Trigger Property="HasItems" Value="False"><Setter Property="Visibility" Value="Collapsed" /></Trigger></Style.Triggers>
+         </Style></ListBox.Style>
+         <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+           <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+           <Setter Property="Padding" Value="8,5" />
+           <Setter Property="Template">
+            <Setter.Value>
+             <ControlTemplate TargetType="ListBoxItem">
+              <Border x:Name="InspectionRow" BorderBrush="{DynamicResource Edge}" Background="White" BorderThickness="1"
+                      CornerRadius="5" Padding="{TemplateBinding Padding}" Margin="0,0,0,4">
+               <ContentPresenter />
+              </Border>
+              <ControlTemplate.Triggers>
+               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="InspectionRow" Property="Background" Value="#F1F6FE" /></Trigger>
+               <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="InspectionRow" Property="Background" Value="#EAF2FF" />
+                <Setter TargetName="InspectionRow" Property="BorderBrush" Value="{DynamicResource Blue}" />
+               </Trigger>
+              </ControlTemplate.Triggers>
+             </ControlTemplate>
+            </Setter.Value>
+           </Setter>
+          </Style>
+         </ListBox.ItemContainerStyle>
+         <ListBox.ItemTemplate><DataTemplate>
+          <Grid ToolTip="{Binding Message}">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="77" /><ColumnDefinition /><ColumnDefinition Width="61" /></Grid.ColumnDefinitions>
+           <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="SemiBold" />
+           <Border Grid.Column="1" Style="{DynamicResource StatusBadge}" Margin="0,0,4,0">
+            <TextBlock Text="{Binding VerdictLabel}" FontSize="12" TextAlignment="Center" />
+           </Border>
+           <TextBlock Grid.Column="2" Text="{Binding Time}" FontSize="11" TextAlignment="Right" ToolTip="검사 결과 기록 시각" />
+          </Grid>
+         </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Text="{Binding InspectionStatus}" FontSize="11" Foreground="{DynamicResource Muted}"
+                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding InspectionStatus}">
+         <TextBlock.Style><Style TargetType="TextBlock">
+          <Style.Triggers><DataTrigger Binding="{Binding InspectionStatus}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+         </Style></TextBlock.Style>
+        </TextBlock>
+        <Grid Margin="0,5,0,6">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="9*" /><ColumnDefinition Width="10*" /></Grid.ColumnDefinitions>
+         <Button x:Name="OpenInspectionPhoto" Content="검사 사진 보기" Click="Image_Click" IsEnabled="{Binding CanViewImage}"
+                 Padding="4,6" FontSize="12" Margin="0,0,3,0" ToolTip="{Binding InspectionPhotoStatus}" ToolTipService.ShowOnDisabled="True" />
+         <Button x:Name="OpenOrderHistory" Grid.Column="1" Content="주문 상세·이력 보기" Click="OrderHistory_Click"
+                 IsEnabled="{Binding HasSelectedOrder}" Padding="4,6" FontSize="12" Margin="3,0,0,0" />
+        </Grid>
+        <Border Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+                CornerRadius="5" Padding="6,4">
+         <Expander x:Name="InspectionEvidence" Header="검사 식별 정보" FontSize="12" ToolTip="{Binding InspectionSummary}">
+          <TextBlock x:Name="InspectionEvidenceDetails" Text="{Binding InspectionDetails}" TextWrapping="Wrap" FontSize="11"
+                     Margin="0,5,0,0" MaxHeight="94" TextTrimming="CharacterEllipsis" ToolTip="{Binding InspectionDetails}" />
+         </Expander>
+        </Border>
+       </StackPanel>
+      </GroupBox>
+      <GroupBox x:Name="StockSummaryWidget" Style="{StaticResource SectionCard}" Header="부품별 가용 재고" Margin="0,8,0,0" ToolTip="{Binding StockStatus}">
+       <ItemsControl ItemsSource="{Binding Stock}" Margin="8">
+        <ItemsControl.ItemsPanel>
+         <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+         <ItemsControl.ItemTemplate>
+          <DataTemplate>
+           <Border BorderBrush="{DynamicResource Edge}" BorderThickness="0,0,0,1" Margin="0,0,6,0" Padding="5,4">
+           <Grid>
+            <Grid.ColumnDefinitions>
+             <ColumnDefinition />
+             <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{Binding StockKey}" FontWeight="SemiBold" FontSize="13" />
+            <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" TextAlignment="Right" FontSize="13" Margin="6,0,0,0" />
+           </Grid>
+           </Border>
+          </DataTemplate>
+         </ItemsControl.ItemTemplate>
+       </ItemsControl>
+      </GroupBox>
+    </StackPanel>
    </Border>
   </Grid>
-  <TextBlock Grid.Row="3" Text="{Binding ProcessCaption}" FontSize="11" Foreground="{StaticResource Muted}" />
   <Border x:Name="ManagementHost" Visibility="Collapsed">
-   <TabControl x:Name="ManagementTabs" SelectedIndex="0">
+   <TabControl x:Name="ManagementTabs" SelectedIndex="0" HorizontalContentAlignment="Stretch"
+               VerticalContentAlignment="Stretch">
+    <TabControl.Template>
+     <ControlTemplate TargetType="TabControl">
+      <Grid KeyboardNavigation.TabNavigation="Local">
+       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+       <Border Background="{DynamicResource PanelHeader}" BorderBrush="{DynamicResource PanelHeaderEdge}" BorderThickness="1" CornerRadius="8" Padding="8,6">
+        <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" />
+       </Border>
+       <Border Grid.Row="1" Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+               CornerRadius="8" Margin="0,8,0,0">
+        <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
+                          KeyboardNavigation.TabIndex="1"
+                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+       </Border>
+      </Grid>
+     </ControlTemplate>
+    </TabControl.Template>
     <TabControl.Resources>
      <Style TargetType="TabItem">
-      <Setter Property="MinWidth" Value="180" />
-      <Setter Property="Padding" Value="18,12" />
+      <Setter Property="MinWidth" Value="150" />
+      <Setter Property="Padding" Value="20,12" />
       <Setter Property="FontSize" Value="17" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Template">
+       <Setter.Value>
+        <ControlTemplate TargetType="TabItem">
+         <Border x:Name="TabSurface" Background="{DynamicResource PanelSurface}" BorderBrush="#B8C7DA" BorderThickness="1"
+                 CornerRadius="6" Padding="{TemplateBinding Padding}" Margin="0,0,6,0">
+          <ContentPresenter x:Name="TabLabel" ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{DynamicResource Ink}" />
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+           <Setter TargetName="TabSurface" Property="Background" Value="#DAE7F8" />
+          </Trigger>
+          <Trigger Property="IsSelected" Value="True">
+           <Setter TargetName="TabLabel" Property="TextElement.Foreground" Value="White" />
+           <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource PanelAccent}" />
+           <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource PanelAccent}" />
+          </Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </Setter.Value>
+      </Setter>
      </Style>
     </TabControl.Resources>
     <TabItem Header="재고">
-     <ScrollViewer x:Name="StockScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <StackPanel Margin="12">
-      <TextBlock Text="좌우 공용 부품 재고" Style="{StaticResource Heading}" />
-      <TextBlock Text="{Binding StockStatus}" FontSize="11" TextWrapping="Wrap" />
-      <ItemsControl ItemsSource="{Binding Stock}">
-       <ItemsControl.ItemTemplate>
-        <DataTemplate>
-         <Grid Height="38">
-          <Grid.ColumnDefinitions>
-           <ColumnDefinition />
-           <ColumnDefinition />
-          </Grid.ColumnDefinitions>
-          <TextBlock Text="{Binding StockKey}" />
-          <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" />
-         </Grid>
-        </DataTemplate>
-       </ItemsControl.ItemTemplate>
-      </ItemsControl>
-      <TextBlock Text="입고 부품" Margin="0,12,0,4" />
-      <ComboBox x:Name="RestockPartSelector" ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}" IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 부품" />
-      <TextBlock Text="입고 수량" Margin="0,12,0,4" />
-      <TextBox x:Name="RestockUnits" Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 수량" />
-      <Button x:Name="RegisterRestock" Content="재입고 등록 · 최상위 관리자" Click="Restock_Click" IsEnabled="{Binding CanAdminister}" Margin="0,12" />
-      <TextBlock Text="같은 종류의 팔을 양쪽에 선택하면 공용 재고 2개를 차감합니다." FontSize="12" />
-     </StackPanel>
+     <ScrollViewer x:Name="StockScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+      <Grid Margin="12" VerticalAlignment="Top">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="3*" /><ColumnDefinition Width="12" /><ColumnDefinition Width="2*" /></Grid.ColumnDefinitions>
+       <Border x:Name="InventoryTableCard" Style="{StaticResource Card}" Padding="20">
+        <StackPanel>
+         <TextBlock Text="부품 재고" Style="{StaticResource Heading}" FontSize="25" />
+         <TextBlock Text="{Binding StockStatus}" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap" />
+         <Border BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="6" Margin="0,16,0,0">
+          <StackPanel>
+           <Border Background="#EDF1F6" Padding="14,10" CornerRadius="5,5,0,0">
+            <Grid>
+             <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="110" /></Grid.ColumnDefinitions>
+             <TextBlock Text="부품" FontWeight="SemiBold" />
+             <TextBlock Grid.Column="1" Text="가용 수량" FontWeight="SemiBold" TextAlignment="Right" />
+            </Grid>
+           </Border>
+           <ItemsControl ItemsSource="{Binding Stock}">
+            <ItemsControl.ItemTemplate>
+             <DataTemplate>
+              <Border BorderBrush="{DynamicResource Edge}" BorderThickness="0,1,0,0" Padding="14,10" MinHeight="43">
+               <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="110" /></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding StockKey}" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding UnitsLabel}" TextWrapping="NoWrap" TextAlignment="Right" />
+               </Grid>
+              </Border>
+             </DataTemplate>
+            </ItemsControl.ItemTemplate>
+           </ItemsControl>
+          </StackPanel>
+         </Border>
+         <Border Background="#F0F4F9" CornerRadius="5" Padding="12,8" Margin="0,16,0,0">
+          <TextBlock Text="팔 부품은 좌우 공용입니다. 같은 종류를 양쪽에 선택하면 2개를 차감합니다." FontSize="13" Foreground="{DynamicResource Muted}" />
+         </Border>
+        </StackPanel>
+       </Border>
+       <Border x:Name="InventoryRestockCard" Grid.Column="2" Style="{StaticResource Card}" Padding="20">
+        <StackPanel>
+         <TextBlock Text="재입고 등록" Style="{StaticResource Heading}" FontSize="25" />
+         <TextBlock Text="입고 부품" Margin="0,14,0,6" FontWeight="SemiBold" />
+         <ComboBox x:Name="RestockPartSelector" ItemsSource="{Binding StockOptions}" SelectedItem="{Binding StockKey,Mode=TwoWay}"
+                   IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 부품" MinHeight="38" />
+         <TextBlock Text="입고 수량" Margin="0,16,0,6" FontWeight="SemiBold" />
+         <TextBox x:Name="RestockUnits" Text="{Binding AddedUnits,UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRestock}" AutomationProperties.Name="입고 수량" />
+         <Button x:Name="RegisterRestock" Content="재입고 등록" Click="Restock_Click" IsEnabled="{Binding CanAdminister}"
+                 Style="{StaticResource AdminPrimaryButton}" Margin="0,20,0,8" />
+         <TextBlock Text="최상위 관리자" FontSize="13" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" />
+        </StackPanel>
+       </Border>
+      </Grid>
      </ScrollViewer>
     </TabItem>
     <TabItem Header="결산">
@@ -387,61 +524,97 @@
    </TabControl>
   </Border>
   <Border x:Name="HistoryHost" Visibility="Collapsed">
-   <Border Style="{StaticResource Card}" x:Name="OrderHistoryPanel">
+   <Border x:Name="OrderHistoryPanel" Background="{StaticResource Canvas}">
     <Grid>
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
-      <RowDefinition />
+      <RowDefinition Height="*" />
      </Grid.RowDefinitions>
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="3*" />
-      <ColumnDefinition Width="2*" />
-     </Grid.ColumnDefinitions>
-     <GroupBox Grid.ColumnSpan="2" Header="선택 주문" Margin="0,0,0,10">
-      <StackPanel Margin="8">
-       <DockPanel>
-        <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedOrder.State}" Margin="12,0,0,0" />
-        <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedOrder.ModelName}" Margin="12,0,0,0" />
-        <TextBlock Text="{Binding SelectedOrder.Company}" FontWeight="Bold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedOrder.Company}" />
-       </DockPanel>
-       <TextBlock Text="{Binding SelectedOrder.OrderId, StringFormat='주문 ID · {0}'}" FontSize="11" />
-       <TextBlock Text="{Binding SelectedOrder.CycleId, StringFormat='주문 회차 · {0}', TargetNullValue='회차 미배정'}" FontSize="11" />
-      </StackPanel>
-     </GroupBox>
-     <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,0,4">
-      <TextBlock Text="선택 주문 이력" Style="{StaticResource Heading}" FontSize="15" VerticalAlignment="Center" />
-      <ComboBox x:Name="HistoryFilterPicker" ItemsSource="{Binding HistoryFilters}" SelectedItem="{Binding HistoryFilter}" AutomationProperties.Name="이력 종류" Width="72" Margin="8,0" FontSize="12" />
-      <Button x:Name="HistoryMoreButton" Content="이전 이력 더 보기" Click="MoreHistory_Click" IsEnabled="{Binding CanLoadMoreHistory}" FontSize="12" />
-      <ScrollViewer MaxHeight="44" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" Margin="8,0,0,0">
-       <TextBlock Text="{Binding HistoryStatus}" TextWrapping="Wrap" FontSize="11" />
-      </ScrollViewer>
-     </DockPanel>
-     <ListBox x:Name="HistoryList" Grid.Row="2" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory,Mode=TwoWay}" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" BorderThickness="0">
-      <ListBox.ItemTemplate>
-       <DataTemplate>
-        <Grid TextBlock.FontSize="12">
-         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="92" />
-          <ColumnDefinition Width="146" />
-          <ColumnDefinition />
-         </Grid.ColumnDefinitions>
-         <TextBlock Text="{Binding Time}" />
-         <TextBlock Grid.Column="1" Text="{Binding Kind}" Margin="0,0,6,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Kind}" />
-         <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
-        </Grid>
-       </DataTemplate>
-      </ListBox.ItemTemplate>
-     </ListBox>
-     <DockPanel Grid.Row="2" Grid.Column="1" Margin="10,0,0,0">
-      <Button x:Name="CopyHistoryIds" DockPanel.Dock="Bottom" HorizontalAlignment="Left" Content="이력 ID 묶음 복사" Click="CopyHistoryIds_Click" IsEnabled="{Binding HasSelectedHistory}" FontSize="11" />
-      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-       <StackPanel>
-        <TextBlock Text="{Binding SelectedHistoryDetails}" TextWrapping="Wrap" FontSize="12" />
-        <TextBlock Text="{Binding SelectedHistoryIds}" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0" />
+     <Border Style="{StaticResource Card}" Background="{DynamicResource PanelHeader}" BorderBrush="{DynamicResource PanelHeaderEdge}" Padding="14,10" Margin="0,0,0,8">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+       <StackPanel Margin="0,0,12,0">
+        <TextBlock Text="{Binding SelectedOrder.Company, FallbackValue='선택된 주문 없음', TargetNullValue='선택된 주문 없음'}"
+                   Style="{StaticResource Heading}" FontSize="20" Margin="0,0,0,3" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                   ToolTip="{Binding SelectedOrder.Company}" />
+        <TextBlock Text="{Binding SelectedOrder.OrderId, StringFormat='주문 ID · {0}'}" FontSize="12" Foreground="{DynamicResource Muted}" />
+        <TextBlock Text="{Binding SelectedOrder.CycleId, StringFormat='주문 회차 · {0}'}" FontSize="12" Foreground="{DynamicResource Muted}" />
        </StackPanel>
-      </ScrollViewer>
-     </DockPanel>
+       <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Text="{Binding SelectedOrder.ModelName}" FontSize="13" HorizontalAlignment="Right" />
+        <TextBlock Text="{Binding SelectedOrder.State}" FontWeight="SemiBold" HorizontalAlignment="Right" />
+       </StackPanel>
+      </Grid>
+     </Border>
+     <Border Grid.Row="1" Style="{StaticResource Card}" Padding="10,5" Margin="0,0,0,8">
+      <DockPanel>
+       <TextBlock Text="주문 이력" FontWeight="SemiBold" VerticalAlignment="Center" />
+       <ComboBox x:Name="HistoryFilterPicker" ItemsSource="{Binding HistoryFilters}" SelectedItem="{Binding HistoryFilter}"
+                 AutomationProperties.Name="이력 종류" Width="80" Margin="10,0,8,0" FontSize="13" VerticalAlignment="Center" />
+       <Button x:Name="HistoryMoreButton" Content="이전 이력 더 보기" Click="MoreHistory_Click" IsEnabled="{Binding CanLoadMoreHistory}"
+               FontSize="12" Style="{StaticResource PrimaryButton}" />
+       <TextBlock Text="{Binding HistoryStatus}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding HistoryStatus}"
+                  Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="10,0,0,0" FontSize="12" />
+      </DockPanel>
+     </Border>
+     <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="3*" /><ColumnDefinition Width="10" /><ColumnDefinition Width="2*" /></Grid.ColumnDefinitions>
+      <Border Style="{StaticResource Card}" Padding="0">
+       <DockPanel>
+        <Border DockPanel.Dock="Top" Background="{DynamicResource PanelHeader}" CornerRadius="7,7,0,0" Padding="10,8,24,8">
+         <Grid TextBlock.FontSize="12" TextBlock.FontWeight="SemiBold">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="146" /><ColumnDefinition /></Grid.ColumnDefinitions>
+          <TextBlock Text="시각" />
+          <TextBlock Grid.Column="1" Text="이벤트" />
+          <TextBlock Grid.Column="2" Text="내용" />
+         </Grid>
+        </Border>
+        <ListBox x:Name="HistoryList" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory,Mode=TwoWay}"
+                 HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" BorderThickness="0" Padding="0">
+         <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+           <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+           <Setter Property="Padding" Value="0" />
+          </Style>
+         </ListBox.ItemContainerStyle>
+         <ListBox.ItemTemplate>
+          <DataTemplate>
+           <Border BorderBrush="#E8EEF5" BorderThickness="0,0,0,1" Padding="10,5">
+            <Grid TextBlock.FontSize="12">
+             <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="146" /><ColumnDefinition /></Grid.ColumnDefinitions>
+             <TextBlock Text="{Binding Time}" TextWrapping="NoWrap" Foreground="{DynamicResource Muted}" />
+             <TextBlock Grid.Column="1" Text="{Binding Kind}" FontWeight="SemiBold" Margin="0,0,6,0"
+                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Kind}" />
+             <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
+            </Grid>
+           </Border>
+          </DataTemplate>
+         </ListBox.ItemTemplate>
+        </ListBox>
+       </DockPanel>
+      </Border>
+      <Border Grid.Column="2" Style="{StaticResource Card}" Padding="12">
+       <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Text="이력 상세" Style="{StaticResource Heading}" FontSize="16" />
+        <Button x:Name="CopyHistoryIds" DockPanel.Dock="Bottom" HorizontalAlignment="Left" Content="이력 ID 묶음 복사"
+                Click="CopyHistoryIds_Click" IsEnabled="{Binding HasSelectedHistory}" FontSize="12" Margin="0,8,0,0" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+         <StackPanel>
+          <TextBlock Text="목록에서 이력을 선택하세요." FontSize="12" Foreground="{DynamicResource Muted}">
+           <TextBlock.Style>
+            <Style TargetType="TextBlock">
+             <Style.Triggers><DataTrigger Binding="{Binding HasSelectedHistory}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+            </Style>
+           </TextBlock.Style>
+          </TextBlock>
+          <TextBlock Text="{Binding SelectedHistoryDetails}" TextWrapping="Wrap" FontSize="13" />
+          <TextBlock Text="{Binding SelectedHistoryIds}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,8,0,0" />
+         </StackPanel>
+        </ScrollViewer>
+       </DockPanel>
+      </Border>
+     </Grid>
     </Grid>
    </Border>
   </Border>
