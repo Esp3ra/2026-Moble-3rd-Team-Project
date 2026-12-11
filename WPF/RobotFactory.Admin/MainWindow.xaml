@@ -14,7 +14,7 @@
  <Grid Margin="12">
  <Viewbox x:Name="LayoutViewport" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
   <Grid Width="2000" Height="1056">
-   <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+   <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
    <Border Style="{StaticResource Card}" Height="110" Margin="0,0,0,10" Padding="12,8"
            Visibility="{Binding IsLoggedIn, Converter={StaticResource DashboardHeaderVisibility}}">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="480"/></Grid.ColumnDefinitions>
@@ -29,7 +29,10 @@
      <Border Grid.Column="2" Background="{StaticResource PanelHeader}" BorderBrush="{StaticResource PanelHeaderEdge}" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="14,0,0,0">
       <Grid><Grid.RowDefinitions><RowDefinition Height="24"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
        <TextBlock Text="{Binding CurrentView.HeaderSummary, FallbackValue='로그인 대기'}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.HeaderSummary}" FontWeight="Bold" FontSize="17"/>
-       <TextBlock Grid.Row="1" Text="{Binding CurrentView.HeaderConnectionDetail, FallbackValue=''}" ToolTip="{Binding CurrentView.ConnectionStatus}" FontSize="12" TextTrimming="CharacterEllipsis" />
+       <TextBlock Grid.Row="1" FontSize="12" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentView.ConnectionStatus}">
+        <Run Text="{Binding CurrentView.OperatingModeLabel, Mode=OneWay}" FontWeight="SemiBold" />
+        <Run Text=" · " /><Run Text="{Binding CurrentView.HeaderConnectionDetail, Mode=OneWay}" />
+       </TextBlock>
        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <ScrollViewer.Style><Style TargetType="ScrollViewer">
          <Style.Triggers><DataTrigger Binding="{Binding CurrentView.HeaderWarning, FallbackValue=''}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
@@ -40,7 +43,12 @@
      </Border>
     </Grid>
    </Border>
-   <ContentControl x:Name="DashboardContent" Grid.Row="1" Content="{Binding CurrentView}" />
+   <Border Grid.Row="1" Background="#FFF4DE" BorderBrush="#E8CCA0" BorderThickness="1" CornerRadius="6"
+           Padding="10,5" Margin="0,0,0,8" Visibility="{Binding IsLoggedIn, Converter={StaticResource DashboardHeaderVisibility}}">
+    <TextBlock x:Name="OperationFeedbackText" Text="{Binding CurrentView.ActionStatus}" TextWrapping="Wrap" FontSize="12"
+               Foreground="#754600" MaxHeight="40" ToolTip="{Binding CurrentView.ActionStatus}" />
+   </Border>
+   <ContentControl x:Name="DashboardContent" Grid.Row="2" Content="{Binding CurrentView}" />
   </Grid>
  </Viewbox>
  </Grid>

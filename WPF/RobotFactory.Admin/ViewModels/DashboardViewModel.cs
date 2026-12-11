@@ -577,7 +577,9 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
     private async Task ActAsync(string key,Func<Guid,CancellationToken,Task> action,bool plantOnly=false)
     {
         if(busy || polling is null || !(plantOnly?plantFresh:connected))return;
-        var cancellation=polling.Token;busy=true;NotifyAll();
+        var cancellation=polling.Token;busy=true;
+        ActionStatus="요청 전송 중 · 처리 결과를 확인하고 있습니다.";
+        NotifyAll();
         if(!requestIds.TryGetValue(key,out var id)){id=Guid.NewGuid();requestIds[key]=id;}
         try{await action(id,cancellation);cancellation.ThrowIfCancellationRequested();requestIds.Remove(key);await RefreshAsync();}
         catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
@@ -700,6 +702,7 @@ public sealed partial class DashboardViewModel : INotifyPropertyChanged
         Notify(nameof(StartUnavailableReason));
         Notify(nameof(CycleBadges));
         Notify(nameof(PreviousInspectionLabel));
+        Notify(nameof(OperatingModeLabel));
         foreach(var name in new[]{nameof(Cam1Status),nameof(Cam3Status),nameof(Cam4Status),nameof(InspectionCameraTitle),nameof(ProcessCaption)})Notify(name);
         foreach(var name in new[]{nameof(Plant),nameof(Summary),nameof(CycleInfo),nameof(EnvironmentLabel),nameof(ConnectionStatus),nameof(ActionStatus),nameof(Alert),nameof(Inspection),nameof(InspectionSummary),nameof(QrSummary),nameof(CanAccept),nameof(CanCancel),nameof(CanStart),nameof(CanPause),nameof(CanResume),nameof(CanReadQr),nameof(CanSaveQr),nameof(CanLoadMore),nameof(CanAdminister),nameof(OrderCount),nameof(PalletCount)})Notify(name);
         Notify(nameof(OrderPagingStatus));

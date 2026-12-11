@@ -435,7 +435,10 @@ class Engine:
             message='검사 합격 저장 · IR2 이송 요청'
         elif self.arm_execution.taught:
             history(db,cycle,'INSPECTION_'+verdict,'검사 결과 저장 · 벨트 정차 유지',inspection_id=inspection_id)
-            if reasons==['PART_MISSING'] and inspection['attempt_number']==1:
+            if 'QR_MISMATCH' in reasons:
+                history(db,cycle,'INSPECTION_QR_MISMATCH','검사 QR이 배정된 팔레트와 다릅니다 · 현장 확인 필요',
+                        inspection_id=inspection_id)
+            elif reasons==['PART_MISSING'] and inspection['attempt_number']==1:
                 self.request_missing_rework(db,cycle,inspection,data,json.loads(order['spec']))
             return True
         elif (self.app.config['V1_MODE']=='SIMULATION' and inspection['attempt_number']==1

@@ -193,7 +193,7 @@ static partial class Program
         public int Units, AccountGets;
         public Guid? DeletedArchive;
         public string? RoleAccount;
-        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory;
+        public bool PhotoWaiting, BadJpeg, RejectSecondIdentity, SecondHasNoImage, ReferenceOnlyHistory, HideFirstInspection, FailFirstInspection;
         public string OrderStatus = "COMPLETED";
         public Guid? ActiveCycle;
         public HttpStatusCode PhotoResponse = HttpStatusCode.OK;
@@ -218,6 +218,7 @@ static partial class Program
                     new(firstRecord.ToString(), Order.ToString(), Cycle.ToString(), null, First.ToString(),
                         RecordedAt, "INSPECTING", "INSPECTION_PART_MISSING", "초회 부품 누락")
                 };
+                if (HideFirstInspection) events.RemoveAll(row => row.InspectionId == First.ToString());
                 if (ReferenceOnlyHistory)
                     events.Insert(0, new(Guid.NewGuid().ToString(), Order.ToString(), Cycle.ToString(),
                         Rework.ToString(), First.ToString(), RecordedAt.AddSeconds(2), "INSPECTING", "REWORK_REQUESTED", "이전 검사를 참조하는 재작업 요청"));
@@ -230,6 +231,8 @@ static partial class Program
                 var archive = first ? FirstArchive : SecondArchive;
                 var noImage = !first && SecondHasNoImage;
                 var hasArchive = !noImage && archive != DeletedArchive;
+                if (!path.EndsWith("/image") && first && FailFirstInspection)
+                    return new(HttpStatusCode.ServiceUnavailable);
                 if (!path.EndsWith("/image"))
                     return Json(new InspectionV1(Order.ToString(), id.ToString(),
                         !first && RejectSecondIdentity ? Guid.NewGuid().ToString() : Cycle.ToString(), "P-2",

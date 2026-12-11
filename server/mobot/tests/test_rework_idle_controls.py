@@ -117,6 +117,21 @@ class ReworkIdleControlTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertTrue(any(row['kind']=='INSPECTION_QR_UNREADABLE' for row in response.json['events']))
 
+    def test_missing_part_with_wrong_qr_records_reason_without_motion(self):
+        self.at_first_inspection()
+        def missing(data):
+            data['qr_read']='PALLET-08' if data['qr_read']!='PALLET-08' else 'PALLET-07'
+            data['left']=dict(observation='MISSING',observed_id=None,confidence=None)
+        self.engine.vision.inspection_override=missing
+        self.tick(5)
+        response=self.client.get(f"/api/v1/orders/{self.order_value['order_id']}/history",headers=self.auth)
+        self.assertEqual(response.status_code,200)
+        rows=[row for row in response.json['events'] if row['kind']=='INSPECTION_QR_MISMATCH']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['inspection_id'],self.params['previous_inspection_id'])
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone()[0],0)
+
     def ready(self, db, candidate_id=None):
         return self.engine.rework_at_ir1(db, self.engine.cycle(db), self.params, candidate_id)
 

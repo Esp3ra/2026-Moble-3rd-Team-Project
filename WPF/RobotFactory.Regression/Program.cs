@@ -36,7 +36,7 @@ static partial class Program
                 }
                 else
                 {
-                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunOrderDetailsRetention();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunOrderDetailsRetention();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunSecondReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
                 }
                 Console.WriteLine(args is ["--cameras-inspection"]
                     ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."
@@ -406,6 +406,7 @@ sealed class MockServer:HttpMessageHandler
     public Guid QrTicketRead;
     public string QrTicketState="RUNNING",QrMismatch="";
     public string EnvironmentName="HARDWARE";
+    public DateTimeOffset? PlantUpdatedAt;
     public string OrderFactoryStatus="PENDING";
     public bool RequestedBench;
     public string? LastAction,LastPostPath,CycleId,FeedState,HistoricalOrderCycle,PalletCycle;
@@ -496,7 +497,7 @@ sealed class MockServer:HttpMessageHandler
             "orders"=>new{orders=new[]{Order()},next_cursor=(string?)null},
             "plant"=>new{state=State,stage=Stage,cycle_id=CycleId,feed_qr=FeedState is null ? null : new{read_id=Guid.Empty,attempt=3,state=FeedState},
                 devices=AgvAccepted ? new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true},new{device_id="AGV",mode="AUTO",state="BUSY",online=true,cycle_id=CycleId,active_command_id=Guid.Empty}} : new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true}},
-                camera_ready=new{cam1=VideoReady,cam2=VideoReady,cam3=VideoReady,cam4=VideoReady},updated_at=DateTimeOffset.UtcNow},
+                camera_ready=new{cam1=VideoReady,cam2=VideoReady,cam3=VideoReady,cam4=VideoReady},updated_at=PlantUpdatedAt ?? DateTimeOffset.UtcNow},
             "pallets"=>new{pallets=new[]{new{pallet_id="PALLET-01",cycle_id=PalletCycle,stage=Stage,updated_at=DateTimeOffset.UtcNow}},next_cursor=(string?)null},
             "stock"=>new{items=new[]{new{stock_key="ARM_1",available_units=Units}},next_cursor=(string?)null},
             _=>new{events=Array.Empty<object>(),next_cursor=(string?)null}

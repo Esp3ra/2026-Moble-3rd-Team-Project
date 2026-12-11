@@ -18,12 +18,14 @@ public sealed partial class DashboardViewModel
         plantFresh && Plant is { Stage: "INSPECTING" } plant &&
         liveInspectionRecovery?.CycleId == plant.CycleId ? liveInspectionRecovery : null;
 
+    public string OperatingModeLabel => IsConveyorTrial ? "컨베이어 시험" : IsSimulation ? "모의 모드" : "실물 모드";
+
     private string ReadHeaderConnectionDetail()
     {
         var connection = connected ? "서버·DB 연결 정상" :
             plantFresh ? "서버 응답 정상 · 일부 데이터 조회 실패" : "서버·DB 연결 확인 필요";
-        return Plant is { } plant
-            ? $"{connection} · {(plantFresh ? "갱신" : "마지막 수신")} {plant.UpdatedAt.ToLocalTime():HH:mm:ss}"
+        return lastConnectedTime is { } received
+            ? $"{connection} · 마지막 수신 {received}"
             : connection;
     }
 

@@ -59,6 +59,7 @@ public sealed partial class DashboardViewModel
     private long inspectionRevision, inspectionRead, photoRead;
     private (CancellationToken Session, long InspectionRevision, long PhotoRead)? pendingPhotoRead;
     private bool publishingInspectionChoices, pinnedInspection;
+    private readonly Dictionary<InspectionSelection, int?> inspectionAttempts = new();
     private string inspectionStatus = "검사 결과 대기";
     private string? photoStatus;
     public ObservableCollection<InspectionChoice> InspectionChoices { get; } = [];
@@ -157,6 +158,7 @@ public sealed partial class DashboardViewModel
     private void ResetInspection()
     {
         pinnedInspection = false;
+        inspectionAttempts.Clear();
         PublishInspectionChoices([]);
         SelectInspection(null);
     }
@@ -179,16 +181,10 @@ public sealed partial class DashboardViewModel
             .OrderByDescending(choice => choice.RecordedAt)
             .ThenByDescending(choice => choice.Target.InspectionId)
             .ToArray();
-        if (historyCursor is null && !historyCursorInvalid)
+        displayed = displayed.Select(choice => choice with
         {
-            // Attempt numbering is reliable only when all pages are loaded and each entry has a verdict.
-            var attempts = displayed.GroupBy(choice => choice.Target.CycleId)
-                .Where(group => group.All(choice => IsInspectionVerdictKind(choice.Kind)))
-                .SelectMany(group => group.Reverse().Select((choice, index) => (choice.Target, Number: index + 1)))
-                .ToDictionary(item => item.Target, item => item.Number);
-            displayed = displayed.Select(choice => attempts.TryGetValue(choice.Target, out var number)
-                ? choice with { AttemptNumber = number } : choice).ToArray();
-        }
+            AttemptNumber = inspectionAttempts.GetValueOrDefault(choice.Target)
+        }).ToArray();
         publishingInspectionChoices = true;
         try { Replace(InspectionChoices, displayed); }
         finally { publishingInspectionChoices = false; }
@@ -221,7 +217,25 @@ public sealed partial class DashboardViewModel
                 photoStatus = null;
             }
             Inspection = result;
+            inspectionAttempts[target] = result.AttemptNumber;
             inspectionStatus = "";
+            PublishInspectionChoices(historyRows);
+            foreach (var choice in InspectionChoices.ToArray())
+            {
+                if (inspectionAttempts.ContainsKey(choice.Target)) continue;
+                try
+                {
+                    var detail = await ReadInspectionAsync(new Uri(ServerAddress), choice.Target, ct);
+                    if (revision != inspectionRevision || read != inspectionRead || ct.IsCancellationRequested) return;
+                    inspectionAttempts[choice.Target] = detail.AttemptNumber;
+                }
+                catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized) { throw; }
+                catch (Exception error) when (error is HttpRequestException or JsonException or IOException)
+                {
+                    // An unavailable older result keeps the neutral "검사 기록" label.
+                }
+            }
+            PublishInspectionChoices(historyRows);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)

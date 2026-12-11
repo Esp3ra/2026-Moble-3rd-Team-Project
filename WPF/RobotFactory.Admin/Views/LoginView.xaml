@@ -13,6 +13,8 @@
     <TextBox Text="{Binding LoginId, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanSubmit}" AutomationProperties.Name="관리자 아이디" />
     <TextBlock Text="비밀번호" Margin="0,12,0,6" />
     <PasswordBox x:Name="PasswordInput" IsEnabled="{Binding CanSubmit}" AutomationProperties.Name="관리자 비밀번호" />
+    <CheckBox x:Name="ConveyorTrialToggle" Content="컨베이어 시험 모드" IsChecked="{Binding ConveyorTrial,Mode=TwoWay}"
+              IsEnabled="{Binding CanSubmit}" Margin="0,12,0,0" FontSize="13" />
     <Button Content="로그인" IsDefault="True" Click="Login_Click" IsEnabled="{Binding CanSubmit}" Margin="0,18,0,12" Style="{StaticResource PrimaryButton}" />
     <TextBlock Text="{Binding Status}" Style="{StaticResource MutedText}" />
    </StackPanel>
