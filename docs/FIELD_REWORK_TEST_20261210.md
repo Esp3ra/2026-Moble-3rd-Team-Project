@@ -23,9 +23,16 @@
 
 운영 `factory-v1.json`에서는 `arm` 항목을 교체했다고 보고됐다. 같은 날 앞선 시험은 H1/L1/R1의 LEFT만 허용하는 `assembly-orders-rework-left1-20261210-v1`로 수행했다. 실제 설정 파일은 공유하지 않는다.
 
-인계 시점의 Beta는 [`6860f26`](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/commit/6860f26), [PR #66](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/pull/66)까지였다. #66의 변경은 ARM Pi 코드·안내와 관련 테스트이며 위 서버 런타임 기준과 구분한다.
+버전별 기준은 다음과 같이 구분한다.
 
-이 보고서를 제출하는 기준은 Beta [`a7aee1a`](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/commit/a7aee1a), [PR #67](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/pull/67)까지다. #67은 ARM 조회 응답 대조와 승인 경로 검증 캐시 등을 수정했다. 아래 현장 회차를 #67 반영 환경에서 다시 시험한 기록은 아니며, 당시 발생한 모든 통신 장애의 원인이 확정되거나 해결됐다고 해석하지 않는다.
+| 구분 | 확인 범위 |
+| --- | --- |
+| 인계 자료에 적힌 Beta 기준 | [`6860f26`](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/commit/6860f26), [PR #66](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/pull/66). 원문에 기재된 기준이며, 성공 회차 당시 원격 Beta의 최신 커밋을 뜻하지 않음 |
+| 시험 서버 코드 | 제공된 시험 기록의 `174214a`. 서버 런타임 기준이며 ARM Pi의 배포 버전과 구분 |
+| 성공 회차 당시 원격 Beta | [`a7aee1a`](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/commit/a7aee1a). [PR #67](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/pull/67)은 2026-12-10 18:13:49 KST(09:13:49Z)에 병합됐고, 성공 회차는 그 이후인 18:18:01~18:23:06 KST(09:18:01~09:23:06Z)임 |
+| 당시 ARM Pi에 실제 배포된 코드 | 배포 커밋은 제공 기록만으로 확인되지 않음. 서비스명·경로 식별값·경로 해시는 기록돼 있지만 #67의 코드 적용 여부까지 입증하지 않음 |
+
+#66은 ARM Pi 코드·안내와 관련 테스트를, #67은 ARM 조회 응답 대조와 승인 경로 검증 캐시 등을 수정했다. 이 보고서 제출 기준도 Beta `a7aee1a`다. 원격 병합 시각만으로 현장 ARM Pi에 #67이 배포됐다고 판단하지 않으며, 당시 모든 통신 장애의 원인이 확정되거나 해결됐다고 해석하지 않는다.
 
 ## 2. 성공 회차
 
@@ -96,9 +103,13 @@ WPF PAUSE 후 운영 DB 회차를 리셋하자 AGV 저널 lane에 `pause_id`가 
 
 ### 3.6 서버 강제 종료와 SQLite hot journal
 
-`taskkill /F` 뒤 `mobot.sqlite3-journal`이 남았고, 읽기 전용 `mode=ro`로 여는 운영 도구·AGV 복구·Start-MOBOT 사전 점검에서 `attempt to write a readonly database`가 발생했다고 보고됐다. 현장에서는 쓰기 가능한 연결로 한 번 열어 SQLite가 롤백하도록 처리했다.
+**현장 인계 기록:** `taskkill /F` 뒤 `mobot.sqlite3-journal`이 남았고, 읽기 전용 `mode=ro`로 여는 운영 도구·AGV 복구·Start-MOBOT 사전 점검에서 `attempt to write a readonly database`가 발생했다고 보고됐다. 복구는 "쓰기 모드로 한 번 열어 롤백"한 것으로 전달됐으며, 그 연결에서 실제로 수행한 조회 등 세부 절차는 인계 기록만으로 확인되지 않는다.
 
-발견 경로는 저장소 밖 운영 도구다. 저장소의 Start-MOBOT 사전 점검에도 처리가 필요한지는 별도 검토 대상이며, 이 보고서에서 DB 연결·복구 코드를 변경하지 않는다.
+**관리자의 별도 격리 재현:** [Issue #69](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/issues/69)에 따르면 Windows의 임시 SQLite DB, `SIMULATION` 모드, 백그라운드 작업을 끈 조건에서 저장소 서버의 같은 기동 장애가 재현됐다. `WPF/Start-MOBOT.cmd`가 실행하는 `create_app()`은 초기화 중 `factory_v1/runtime.py`의 첫 `mode=ro` 연결로 `sqlite_master`를 조회하다 실패했다. 따라서 저장소 밖 운영 도구에만 한정된 문제는 아니다.
+
+그 재현에서는 쓰기 가능한 연결을 열고 닫기만 해도 다음 읽기 전용 조회가 계속 실패했다. 쓰기 가능한 연결로 **실제 조회를 수행한 뒤** 미커밋 변경이 롤백되고 기존 커밋 데이터가 보존됐으며, 이후 `create_app()` 기동이 성공했다. 운영 DB와 실제 장비는 이 격리 재현에 사용되지 않았다. 이는 관리자가 보고한 재현 결과이며 이번 문서 수정에서 다시 실행한 검증은 아니다.
+
+운영 복구 정책·서버 기동 경로의 코드 수정과 회귀 검증은 #69에서 별도로 추적한다. 이 보고서 PR은 확인 범위를 기록하는 작업이며, DB 연결·복구 코드를 변경하거나 #69를 완료 처리하지 않는다.
 
 ## 4. 후속 작업의 분담과 완료 조건
 
@@ -109,7 +120,7 @@ WPF PAUSE 후 운영 DB 회차를 리셋하자 AGV 저널 lane에 `pause_id`가 
 | ARM 상태 응답 실패 | ARM 담당 | 영구 저널·중단 위치 근거 확보, #66/#67 반영 버전에서 재현 여부 확인 |
 | LINE 임대·시리얼 장애 | LINE·서버 담당 | audit 순서로 원인 구분, 연락 주기·부하·감시값 실측 및 승인 |
 | PAUSE가 남은 상태의 회차 리셋 | 운영 도구·장비 담당 | 리셋 거부 조건과 승인된 복구 경로 검증 |
-| hot journal 사전 점검 | 서버·운영 도구 담당 | 장애 복구 시 DB 접근 방식과 기존 자료 보존 검증 |
+| hot journal 서버 기동·사전 점검 | 서버·운영 도구 담당 | [Issue #69](https://github.com/Esp3ra/2026-Moble-3rd-Team-Project/issues/69)에서 DB 범위 검사·미커밋 변경 롤백·기존 커밋 데이터 보존 및 기동 경로 검증 |
 
 이 항목들은 여러 담당자의 후속 확인·합의가 필요한 문제 목록이다. 이 문서 PR의 병합으로 해결된 것으로 처리하지 않으며, 별도 코드 PR은 해당 담당자와 범위를 합의한 뒤 진행한다.
 
