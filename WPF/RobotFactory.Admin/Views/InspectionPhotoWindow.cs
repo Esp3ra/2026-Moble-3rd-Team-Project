@@ -24,17 +24,36 @@ public sealed class InspectionPhotoWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(zoom, "사진 확대 비율");
         var zoomLabel = new TextBlock { Width = 50, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         var fitButton = new Button { Content = "화면 맞춤" };
+        fitButton.SetResourceReference(StyleProperty, "PrimaryButton");
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
         controls.Children.Add(zoom);
         controls.Children.Add(zoomLabel);
         controls.Children.Add(fitButton);
-        var details = new TextBlock { Text = photo.Details, TextWrapping = TextWrapping.Wrap };
+        var details = new TextBlock { Text = photo.Details, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        details.SetResourceReference(ForegroundProperty, "Muted");
+        var title = new TextBlock
+        {
+            Text = "보관 검사 사진", FontWeight = FontWeights.SemiBold, FontSize = 17,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        var inspectionInfo = new StackPanel();
+        inspectionInfo.Children.Add(title);
+        inspectionInfo.Children.Add(details);
+        var header = new Border { Child = inspectionInfo, Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8) };
+        header.SetResourceReference(StyleProperty, "Card");
+        header.SetResourceReference(Border.BackgroundProperty, "PanelHeader");
+        header.SetResourceReference(Border.BorderBrushProperty, "PanelHeaderEdge");
+        var imageCard = new Border { Child = scroll, Padding = new Thickness(0) };
+        imageCard.SetResourceReference(StyleProperty, "Card");
+
+        SetResourceReference(BackgroundProperty, "Canvas");
+        SetResourceReference(ForegroundProperty, "Ink");
         var panel = new DockPanel { Margin = new Thickness(12) };
-        DockPanel.SetDock(details, Dock.Top);
+        DockPanel.SetDock(header, Dock.Top);
         DockPanel.SetDock(controls, Dock.Bottom);
-        panel.Children.Add(details);
+        panel.Children.Add(header);
         panel.Children.Add(controls);
-        panel.Children.Add(scroll);
+        panel.Children.Add(imageCard);
         Content = panel;
 
         void UpdateImage()

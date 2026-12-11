@@ -5,6 +5,37 @@
  <SolidColorBrush x:Key="Edge" Color="#D9E1EC" />
  <SolidColorBrush x:Key="Canvas" Color="#EDF1F6" />
  <SolidColorBrush x:Key="Blue" Color="#205FC4" />
+ <SolidColorBrush x:Key="PanelHeader" Color="#E7EEF7" />
+ <SolidColorBrush x:Key="PanelHeaderEdge" Color="#A8BAD0" />
+ <SolidColorBrush x:Key="PanelSurface" Color="#F8FAFD" />
+ <SolidColorBrush x:Key="PanelAccent" Color="#203B61" />
+ <Style x:Key="StatusBadge" TargetType="Border">
+  <Setter Property="Background" Value="#EDF1F6" />
+  <Setter Property="Padding" Value="6,3" />
+  <Setter Property="CornerRadius" Value="4" />
+  <Style.Triggers>
+   <DataTrigger Binding="{Binding Tone}" Value="Active"><Setter Property="Background" Value="#DCEBFF" /></DataTrigger>
+   <DataTrigger Binding="{Binding Tone}" Value="Passed"><Setter Property="Background" Value="#DAEFD9" /></DataTrigger>
+   <DataTrigger Binding="{Binding Tone}" Value="Failed"><Setter Property="Background" Value="#FBE0E3" /></DataTrigger>
+   <DataTrigger Binding="{Binding Tone}" Value="Review"><Setter Property="Background" Value="#FFEDD3" /></DataTrigger>
+  </Style.Triggers>
+ </Style>
+ <Style x:Key="SectionCard" TargetType="GroupBox">
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="GroupBox">
+     <Border Background="White" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="7">
+      <DockPanel>
+       <Border DockPanel.Dock="Top" Background="{DynamicResource PanelHeader}" Padding="9,6" CornerRadius="6,6,0,0">
+        <ContentPresenter ContentSource="Header" TextElement.FontSize="14" TextElement.FontWeight="SemiBold" />
+       </Border>
+       <ContentPresenter ContentSource="Content" />
+      </DockPanel>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
  <Style TargetType="Window">
   <Setter Property="FontFamily" Value="Malgun Gothic" />
   <Setter Property="FontSize" Value="16" />
@@ -60,6 +91,25 @@
  <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
   <Setter Property="Background" Value="#EAF2FF" />
   <Setter Property="Foreground" Value="{StaticResource Blue}" />
+ </Style>
+ <Style x:Key="AdminPrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+  <Setter Property="Background" Value="{StaticResource PanelAccent}" />
+  <Setter Property="Foreground" Value="#FFFFFF" />
+  <Setter Property="FontWeight" Value="SemiBold" />
+  <Setter Property="MinHeight" Value="42" />
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#315783" /></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.48" /></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
  </Style>
  <Style TargetType="TextBox"><Setter Property="Padding" Value="10" /><Setter Property="FontSize" Value="17" /></Style>
  <Style TargetType="PasswordBox"><Setter Property="Padding" Value="10" /><Setter Property="FontSize" Value="17" /></Style>
