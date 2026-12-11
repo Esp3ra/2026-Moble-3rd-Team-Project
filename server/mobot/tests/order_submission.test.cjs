@@ -32,10 +32,11 @@ async function page(){
  const form=get('#configuration'),dialog=get('#summary-dialog'),submit=get('#submit-order'),edit=get('.dialog-edit');
  const defaults={company:'A',phone:'010-0000-0000',address:'테스트 주소',payment_method:'card',head:'H1',left:'L1',right:'R1'};
  let values={...defaults};
- const radios=['head','left','right'].map(key=>{const input=new Element();input.value=values[key];input.dataset={symbol:key};input.parentElement={querySelector:()=>new Element()};return input;});
+ const slots=['head','left','right'];
+ const radios=slots.map(key=>{const input=new Element();input.value=values[key];input.dataset={symbol:key};input.stockLabel=new Element();input.parentElement={querySelector:()=>input.stockLabel};return input;});
  form.querySelector=selector=>{
   const match=selector.match(/input\[name="(\w+)"\]:checked/);
-  return match ? radios[['head','left','right'].indexOf(match[1])] : get(selector);
+  return match ? (values[match[1]]?radios[slots.indexOf(match[1])]:null) : get(selector);
  };
  form.querySelectorAll=()=>radios;
  form.reportValidity=()=>true;
@@ -46,7 +47,11 @@ async function page(){
  let uuid=0;
  vm.runInNewContext(source,{
   document:{querySelector:get,createElement:()=>new Element()},
-  FormData:class {constructor(){this.entries=Object.entries(values);}get(key){return values[key];}[Symbol.iterator](){return this.entries[Symbol.iterator]();}},
+  FormData:class {
+   constructor(){this.entries=Object.entries(values).filter(([key])=>!slots.includes(key)||!radios[slots.indexOf(key)].disabled);}
+   get(key){return this.entries.find(([name])=>name===key)?.[1]??null;}
+   [Symbol.iterator](){return this.entries[Symbol.iterator]();}
+  },
   crypto:{randomUUID:()=>`request-${++uuid}`},
   fetch:(url,options)=>{
    if(url==='/api/v1/catalog'&&catalogs.length===0){catalogs.push(null);return Promise.resolve(response(stock));}
@@ -57,8 +62,9 @@ async function page(){
   }
  });
  await flush();
- return {form,dialog,submit,edit,posts,catalogs,get,
-  open(company){values={...defaults,company};form.fire('submit');},
+ return {form,dialog,submit,edit,posts,catalogs,get,radios,
+  fill(company){values={...defaults,company};form.fire('change');},
+  open(company){this.fill(company);form.fire('submit');},
   backdrop(){dialog.fire('click',{clientX:5,clientY:5});},
   complete(index,id){posts[index].resolve(response({order_id:id,target_station:4}));return flush();}
  };
@@ -113,4 +119,54 @@ test('inside click stays open and idle backdrop closes without clearing inputs',
  const p=await page();p.open('A');
  p.dialog.fire('click',{clientX:100,clientY:200});assert.equal(p.dialog.open,true);
  p.backdrop();assert.equal(p.dialog.open,false);assert.equal(p.form.resetCount,0);
+});
+
+for(const failure of ['network','503'])test(`retry keeps confirmed body and ID after selected head is disabled (${failure})`,async()=>{
+ const p=await page();p.open('A');p.submit.fire('click');await p.complete(0,'order-A');p.backdrop();
+ p.open('B');p.submit.fire('click');
+ p.catalogs[1].resolve(response({...stock,heads:[{id:'H1',available_units:0}]}));await flush();
+ assert.equal(p.radios[0].disabled,true);
+ if(failure==='network')p.posts[1].reject(new Error('connection lost'));
+ else p.posts[1].resolve(response({message:'unavailable'},false));
+ await flush();p.submit.fire('click');
+ assert.deepEqual(p.posts[2].body,p.posts[1].body);
+ assert.equal(p.posts[2].body.spec.target_head_id,'H1');
+ await p.complete(2,'order-B');assert.equal(p.get('#lookup-order-id').value,'order-B');
+});
+
+test('editing confirmed order after failure creates a new body and request ID',async()=>{
+ const p=await page();p.open('A');p.submit.fire('click');p.posts[0].reject(new Error('connection lost'));await flush();
+ p.dialog.close();p.open('B');p.submit.fire('click');
+ assert.equal(p.posts[1].body.company,'B');
+ assert.notEqual(p.posts[1].body.request_id,p.posts[0].body.request_id);
+});
+
+for(const olderFails of [false,true])test(`old stock ${olderFails?'503':'success'} cannot replace newer stock or block filled order C`,async()=>{
+ const p=await page();p.open('A');p.submit.fire('click');await p.complete(0,'order-A');p.backdrop();
+ p.open('B');p.submit.fire('click');await p.complete(1,'order-B');p.backdrop();
+ p.catalogs[2].resolve(response(stock));await flush();p.fill('C');
+ assert.equal(p.get('.review').disabled,false);
+ if(olderFails)p.catalogs[1].resolve(response({message:'old 503'},false));
+ else p.catalogs[1].resolve(response({...stock,heads:[{id:'H1',available_units:0}]}));
+ await flush();
+ assert.equal(p.get('.review').disabled,false);assert.equal(p.radios[0].disabled,false);
+ assert.match(p.radios[0].stockLabel.textContent,/100/);assert.equal(p.get('#catalog-status').textContent,'');
+ p.form.fire('submit');assert.equal(p.dialog.open,true);p.submit.fire('click');
+ assert.equal(p.posts[2].body.company,'C');assert.equal(p.posts[2].body.spec.target_head_id,'H1');
+});
+
+test('latest stock failure is visible and retry recovers without clearing order C or order number B',async()=>{
+ const p=await page();p.open('A');p.submit.fire('click');await p.complete(0,'order-A');p.backdrop();
+ p.open('B');p.submit.fire('click');await p.complete(1,'order-B');p.backdrop();p.fill('C');
+ p.catalogs[2].resolve(response({message:'latest 503'},false));await flush();
+ assert.equal(p.get('.review').disabled,true);assert.match(p.get('#catalog-status').textContent,/latest 503/);
+ assert.equal(p.get('#retry-catalog').hidden,false);assert.equal(p.get('#lookup-order-id').value,'order-B');
+ assert.match(p.get('#submission-status').textContent,/order-B/);
+ // Even an older successful stock response cannot clear the latest error.
+ p.catalogs[1].resolve(response(stock));await flush();assert.equal(p.get('.review').disabled,true);
+ p.get('#retry-catalog').fire('click');assert.equal(p.get('#retry-catalog').disabled,true);
+ p.catalogs[3].resolve(response(stock));await flush();
+ assert.equal(p.get('#retry-catalog').hidden,true);assert.equal(p.get('#catalog-status').textContent,'');
+ assert.equal(p.get('.review').disabled,false);assert.equal(p.get('#lookup-order-id').value,'order-B');
+ assert.equal(p.form.resetCount,2);p.form.fire('submit');p.submit.fire('click');assert.equal(p.posts[2].body.company,'C');
 });
