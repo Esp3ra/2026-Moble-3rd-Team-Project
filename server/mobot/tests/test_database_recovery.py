@@ -33,7 +33,9 @@ class DatabaseRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='mobot-recovery-test-')
         self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'test.sqlite3'
+        # Windows runners may expose TEMP through an 8.3 alias (RUNNER~1).
+        # Match the canonical paths used by startup and recovery, including mocks.
+        self.path = Path(self.temp.name).resolve() / 'test.sqlite3'
 
     def make_db(self, scope='SIMULATION'):
         with closing(sqlite3.connect(self.path)) as db, db:
