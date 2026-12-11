@@ -100,6 +100,23 @@ class ReworkIdleControlTests(unittest.TestCase):
         self.idle_pause_resume()  # A second verified pair does not hide a physical command.
         self.finish_missing_then_pass()
 
+    def test_unreadable_inspection_qr_records_reason_without_motion(self):
+        self.at_first_inspection()
+        def missing(data):
+            data['qr_read']=None
+            data['left']=dict(observation='MISSING',observed_id=None,confidence=None)
+        self.engine.vision.inspection_override=missing
+        self.tick(5)
+        with closing(connect(self.path)) as db:
+            row=db.execute("SELECT inspection_id,message FROM V1_HISTORY WHERE cycle_id=? AND kind='INSPECTION_QR_UNREADABLE'",
+                           (self.cycle_id,)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row['inspection_id'],self.params['previous_inspection_id'])
+            self.assertEqual(db.execute("SELECT count(*) FROM V1_COMMANDS WHERE action IN ('REWORK_PART','MOVE_TO_PICKUP')").fetchone()[0],0)
+        response=self.client.get(f"/api/v1/orders/{self.order_value['order_id']}/history",headers=self.auth)
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(any(row['kind']=='INSPECTION_QR_UNREADABLE' for row in response.json['events']))
+
     def ready(self, db, candidate_id=None):
         return self.engine.rework_at_ir1(db, self.engine.cycle(db), self.params, candidate_id)
 

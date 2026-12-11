@@ -58,7 +58,7 @@ public sealed partial class DashboardViewModel
         ? (loadedOrders.Count == 0 ? "" : "마지막 페이지")
         : pageCount >= MaxOrderPages ? $"조회 상한 · {MaxOrderPages}페이지" : "추가 주문 있음";
 
-    private void PublishOrders(bool selectFirst = false)
+    private void PublishOrders(bool selectFirst = false, bool retainOrderDetails = false)
     {
         var query = orderSearch.Trim();
         var matching = loadedOrders.Where(order =>
@@ -70,10 +70,23 @@ public sealed partial class DashboardViewModel
             matching = matching.OrderBy(order => order.ApprovalSeq ?? long.MaxValue);
 
         var selectedId = selected?.OrderId;
+        var detailsId = OrderShownInDetails?.OrderId;
         publishingOrders = true;
         try { Replace(Orders, matching); }
         finally { publishingOrders = false; }
-        SelectedOrder = Orders.FirstOrDefault(order => order.OrderId == selectedId) ?? (selectFirst ? Orders.FirstOrDefault() : null);
+
+        var listSelection = Orders.FirstOrDefault(order => order.OrderId == selectedId) ??
+            (selectFirst ? Orders.FirstOrDefault() : null);
+        var details = listSelection;
+        if (details is null && retainOrderDetails && detailsId is not null)
+        {
+            var latest = loadedOrders.FirstOrDefault(order => order.OrderId == detailsId);
+            // Keep displaying the same accepted order as it progresses outside the list filter.
+            if (latest is not null && latest.FactoryStatus != "CANCELLED" &&
+                (selected is null || latest.FactoryStatus is "QUEUED" or "IN_PROGRESS"))
+                details = latest;
+        }
+        SetSelectedOrder(listSelection, details);
     }
 
     private IReadOnlyList<HistoryV1> historyRows = [];

@@ -47,10 +47,6 @@ public partial class MainWindow : Window
         if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("PAUSE");
     }
 
-    private async void Start_Click(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("START");
-    }
     private async void Resume_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel { CurrentView: DashboardViewModel dashboard }) await dashboard.PlantActionAsync("RESUME");

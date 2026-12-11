@@ -90,6 +90,12 @@ public partial class DashboardView:UserControl
   window.ShowDialog();
  }
 
+ private async void StartProcess_Click(object sender, RoutedEventArgs e)
+ {
+  if (Model is { } model)
+   await model.PlantActionAsync("START");
+ }
+
  private async void Accept_Click(object s,RoutedEventArgs e){if(Model is {} m)await m.AcceptAsync();}
  private async void Cancel_Click(object sender, RoutedEventArgs e)
  {

@@ -36,7 +36,7 @@ static partial class Program
                 }
                 else
                 {
-                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
+                    CheckRotation();await Run();await RunQr();await RunReadOnlyQr();await RunStandardCameraQr();await RunVideoMapping();await RunPlant();await RunQrTickets();await RunOrderHistory();await RunOrderDetailsRetention();await RunResilience();await RunInspectionManagement();await RunCameraInspection();await RunReviewFixes();await RunStockSettlement();await RunSettlementDetails();await RunStockSelection();await RunLayout();
                 }
                 Console.WriteLine(args is ["--cameras-inspection"]
                     ? "WPF regression: camera/inspection checks passed (mock HTTP/JPEG, no hardware)."
@@ -137,6 +137,14 @@ static partial class Program
                     Check(view.ProcessSteps[2].Label=="조립/검사" && view.Summary.Contains("모의"),"simulation labels its arm work in detailed status");
                     wire.EnvironmentName="HARDWARE";
                 }
+            }
+            foreach (var completedStage in new[] { "TO_PICKUP", "PICKING_UP", "DELIVERING", "UNLOADING", "RETURNING" })
+            {
+                wire.Stage = completedStage;
+                await view.RefreshAsync();
+                Check(view.CycleBadges[2] is { Status: "검사 완료", Tone: "Passed" },
+                    "post-inspection stages retain the completed YOLO badge: " + completedStage);
+                Check(view.HeaderSummary.Length < 24, "release title stays concise at " + completedStage);
             }
             wire.Stage="PICKING_UP";await view.RefreshAsync();
             Check(view.ProcessSteps[2].Active && !view.ProcessSteps[3].Active,"AGV pickup waits for command acceptance");
@@ -268,7 +276,17 @@ static partial class Program
         try
         {
             await view.StartAsync();Check(view.Orders.Single().Company=="old" && view.CanAccept,"initial snapshots");
+            var headerWarnings = new List<string>();
+            view.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(view.HeaderWarning))
+                    headerWarnings.Add(view.HeaderWarning);
+            };
+            await view.RefreshAsync();
+            Check(headerWarnings.Count > 0 && headerWarnings.All(string.IsNullOrEmpty),
+                "successful refreshes do not flash a connection warning while controls are gated");
             wire.Company="new";wire.Fail="pallets";await view.RefreshAsync();
+            Check(view.HeaderWarning.Contains("서버·DB 조회에 실패"), "confirmed refresh failures are still displayed");
             Check(view.Orders.Single().Company=="new" && view.Pallets.Count==1,"pallet failure must preserve pallets and update orders");
             Check(!view.CanAccept && !view.CanStart,"stale required data must block process controls");
             await view.AcceptAsync();Check(wire.Posts==0,"direct action must also be blocked");
@@ -281,11 +299,37 @@ static partial class Program
             wire.Fail="plant";wire.Company="plant-failure";await view.RefreshAsync();
             Check(view.Orders.Single().Company=="plant-failure" && !view.CanStart,"plant failure independent update");
             wire.Fail="";await view.RefreshAsync();Check(view.CanAccept,"recovery unlocks only after fresh snapshots");
+            Check(view.HeaderWarning == "", "successful recovery clears the header warning");
             wire.Fail="pallets";wire.Unauthorized=true;await view.RefreshAsync();
             Check(view.Orders.Count==0 && !view.CanAccept && !view.CanPause && view.AdminToken=="","401 must revoke the whole UI session");
         }
         finally{view.Stop();}
     }
+    static async Task RunOrderDetailsRetention()
+    {
+        using var wire = new MockServer();
+        using var http = new HttpClient(wire);
+        var view = new DashboardViewModel(new FactoryApiClient(http)) { AdminToken = "test-only", CameraTabVisible = false };
+        try
+        {
+            await view.StartAsync();
+            var orderId = view.SelectedOrder?.OrderId;
+            Check(orderId is not null && view.CanAccept, "pending order is selected");
+            wire.OrderFactoryStatus = "QUEUED";
+            await view.AcceptAsync();
+            Check(wire.LastPostPath?.EndsWith("/accept") == true && view.Orders.Count == 0 && view.SelectedOrder is null &&
+                view.OrderShownInDetails is { FactoryStatus: "QUEUED" } && view.OrderShownInDetails.OrderId == orderId &&
+                !view.CanAccept && !view.CanCancel, "accept keeps only the details visible outside the pending filter");
+            wire.OrderFactoryStatus = "IN_PROGRESS";
+            await view.PlantActionAsync("START");
+            Check(wire.LastAction == "START" && view.OrderShownInDetails is { FactoryStatus: "IN_PROGRESS" } &&
+                view.OrderShownInDetails.OrderId == orderId, "start keeps the same order visible with its new status");
+            view.OrderState = "전체";
+            Check(view.OrderShownInDetails is null, "an explicit filter change clears the retained order details");
+        }
+        finally { view.Stop(); }
+    }
+
     static async Task RunResilience()
     {
         using var wire=new MockServer{VideoReady=true,FailCamera="cameras/CAM4/frame"};
@@ -362,6 +406,7 @@ sealed class MockServer:HttpMessageHandler
     public Guid QrTicketRead;
     public string QrTicketState="RUNNING",QrMismatch="";
     public string EnvironmentName="HARDWARE";
+    public string OrderFactoryStatus="PENDING";
     public bool RequestedBench;
     public string? LastAction,LastPostPath,CycleId,FeedState,HistoricalOrderCycle,PalletCycle;
     public List<string> SeenFrames=[];
@@ -376,7 +421,9 @@ sealed class MockServer:HttpMessageHandler
             MissingRoiStatus|=path=="qr-roi/status";
             return new HttpResponseMessage(HttpStatusCode.NotFound){Content=new StringContent("<html>Not found</html>",Encoding.UTF8,"text/html")};
         }
-        object data;var status=HttpStatusCode.OK;
+        var status=HttpStatusCode.OK;
+        object data;
+        object Order() => new{order_id="00000000-0000-4000-8000-000000000001",spec=new{target_head_id="H1",target_arm_l_id="L1",target_arm_r_id="R1"},company=Company,phone="test",address="test",target_station=3,cycle_id=HistoricalOrderCycle,pallet_id=HistoricalOrderCycle is null ? null : "PALLET-08",factory_status=HistoricalOrderCycle is null ? OrderFactoryStatus : "COMPLETED",created_at=DateTimeOffset.UtcNow,updated_at=DateTimeOffset.UtcNow};
         if(path==Fail){status=Unauthorized?HttpStatusCode.Unauthorized:HttpStatusCode.ServiceUnavailable;data=new{code="DEVICE_UNAVAILABLE",message="mock failure",retry="QUERY_FIRST",trace_id=Guid.NewGuid()};}
         else if(path==FailCamera)
         {
@@ -433,6 +480,7 @@ sealed class MockServer:HttpMessageHandler
         else if(request.Method!=HttpMethod.Get)
         {
             Posts++;LastPostPath=path;data=new{};
+            if(path.EndsWith("/accept",StringComparison.Ordinal))data=Order();
             if(path=="plant/actions")
             {
                 using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
@@ -445,7 +493,7 @@ sealed class MockServer:HttpMessageHandler
         else if(path.StartsWith("plant/actions/"))data=new{request_id=path.Split('/').Last(),state="COMPLETED",plant_state=State};
         else data=path switch
         {
-            "orders"=>new{orders=new[]{new{order_id="00000000-0000-4000-8000-000000000001",spec=new{target_head_id="H1",target_arm_l_id="L1",target_arm_r_id="R1"},company=Company,phone="test",address="test",target_station=3,cycle_id=HistoricalOrderCycle,pallet_id=HistoricalOrderCycle is null ? null : "PALLET-08",factory_status=HistoricalOrderCycle is null ? "PENDING" : "COMPLETED",created_at=DateTimeOffset.UtcNow,updated_at=DateTimeOffset.UtcNow}},next_cursor=(string?)null},
+            "orders"=>new{orders=new[]{Order()},next_cursor=(string?)null},
             "plant"=>new{state=State,stage=Stage,cycle_id=CycleId,feed_qr=FeedState is null ? null : new{read_id=Guid.Empty,attempt=3,state=FeedState},
                 devices=AgvAccepted ? new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true},new{device_id="AGV",mode="AUTO",state="BUSY",online=true,cycle_id=CycleId,active_command_id=Guid.Empty}} : new object[]{new{device_id="LINE",mode="AUTO",state="IDLE",online=true}},
                 camera_ready=new{cam1=VideoReady,cam2=VideoReady,cam3=VideoReady,cam4=VideoReady},updated_at=DateTimeOffset.UtcNow},

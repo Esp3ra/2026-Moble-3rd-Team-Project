@@ -53,7 +53,7 @@ static partial class Program
             popup.UpdateLayout();
             var settlementButtons=Descendants<Button>((DependencyObject)((TabItem)tabs.Items[1]).Content).ToArray();
             Check(settlementButtons.Single(button=>Equals(button.Content,"실적 조회")).IsEnabled &&
-                !settlementButtons.Single(button=>Equals(button.Content,"조회 결과를 PDF로 저장")).IsEnabled,
+                !settlementButtons.Single(button=>Equals(button.Content,"PDF 저장")).IsEnabled,
                 "authenticated super-admin may query; export requires a successful result");
             Check(wire.Posts == posts, "opening UI and unimplemented settlement creates no writes");
             if (Environment.GetEnvironmentVariable("MOBOT_UI_CAPTURE_DIR") is { Length: > 0 } popupOutput)
@@ -321,11 +321,24 @@ static partial class Program
                     "cancellation uses the order label while the existing eligibility guard remains bound");
                 CheckControlBounds((Button)shell.FindName("GlobalPauseButton"), surface);
             }
+            var orderColumn = (Grid)dashboard.FindName("SelectedOrderColumn");
+            var selectedOrder = model.SelectedOrder;
+            model.SelectedOrder = null;
+            Layout();
+            var emptyOrderHeight = orderColumn.RowDefinitions[0].ActualHeight;
+            model.SelectedOrder = selectedOrder ?? model.Orders.FirstOrDefault();
+            Layout();
+            Check(model.SelectedOrder is not null && Math.Abs(orderColumn.RowDefinitions[0].ActualHeight - emptyOrderHeight) < .1,
+                "selected order and pallet card heights stay fixed as a selection changes");
+            var operatorCard = (Border)dashboard.FindName("OperatorInfoCard");
+            Check(operatorCard.Child is StackPanel, "operator panel has no outer scroll container");
+            CheckControlBounds((FrameworkElement)dashboard.FindName("StockSummaryWidget"), surface);
+
             var camera = (FrameworkElement)dashboard.FindName("CameraGrid");
             var qrStatus = (TextBlock)dashboard.FindName("QrStatusText");
-            var feedback = (TextBlock)dashboard.FindName("OperationFeedbackText");
+            var feedback = (GroupBox)dashboard.FindName("CurrentCycleGroup");
             var images = VisualChildren<Image>(camera).ToArray();
-            qrStatus.Text = "CAM1 QR · 회차 대기"; feedback.Text = "완료";
+            qrStatus.Text = "CAM1 QR · 회차 대기"; feedback.ToolTip = "완료";
             foreach (var image in images) image.Source = null;
             Layout();
             var original = camera.TransformToAncestor(surface).TransformBounds(new Rect(camera.RenderSize));
@@ -337,7 +350,7 @@ static partial class Program
                 source.Freeze();
                 foreach (var image in images) image.Source = source;
                 qrStatus.Text = string.Concat(Enumerable.Repeat("QR 응답 확인 중 · ", 5));
-                feedback.Text = string.Join("\n", Enumerable.Repeat("요청 응답 유실 · 상태 조회로 확인합니다.", 6));
+                feedback.ToolTip = string.Join("\n", Enumerable.Repeat("요청 응답 유실 · 상태 조회로 확인합니다.", 6));
                 Layout();
                 var current = camera.TransformToAncestor(surface).TransformBounds(new Rect(camera.RenderSize));
                 Check(Math.Abs(original.Y - current.Y) < .1 && Math.Abs(original.Height - current.Height) < .1,

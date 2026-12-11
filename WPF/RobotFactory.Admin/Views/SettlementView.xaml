@@ -1,23 +1,31 @@
 <UserControl x:Class="RobotFactory.Admin.Views.SettlementView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-  <StackPanel Margin="18">
-   <TextBlock Text="공정 실적 · PDF 저장" Style="{StaticResource Heading}"/>
-   <TextBlock Text="한국시간 기준 · 접수·생산·검사·하역의 각 발생 기록을 집계합니다. 금액은 제외합니다." TextWrapping="Wrap"/>
-   <GroupBox Header="조회 기간 (종료 날짜 포함 · 최대 366일)" Margin="0,12,0,0">
-    <WrapPanel Margin="10">
-     <DatePicker x:Name="SettlementFrom" SelectedDate="{Binding From,Mode=TwoWay}" Width="140"/>
-     <TextBlock Text=" ~ " Margin="6,0"/>
-     <DatePicker x:Name="SettlementTo" SelectedDate="{Binding To,Mode=TwoWay}" Width="140"/>
-     <Button Content="오늘" Tag="TODAY" Click="Period_Click" Margin="8,0,3,0"/>
-     <Button Content="이번 주" Tag="WEEK" Click="Period_Click" Margin="0,0,3,0"/>
-     <Button Content="이번 달" Tag="MONTH" Click="Period_Click" Margin="0,0,8,0"/>
-     <Button x:Name="SettlementQuery" Content="실적 조회" Click="Query_Click" IsEnabled="{Binding CanQuery}"/>
-    </WrapPanel>
-   </GroupBox>
+ <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+  <StackPanel Margin="12">
+   <TextBlock Text="공정 실적" Style="{StaticResource Heading}" FontSize="25" Margin="0,4,0,12"/>
+   <Border Style="{StaticResource Card}" Background="{StaticResource PanelSurface}" Padding="16">
+    <StackPanel>
+     <TextBlock Text="조회 기간" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" />
+     <WrapPanel VerticalAlignment="Center">
+      <DatePicker x:Name="SettlementFrom" SelectedDate="{Binding From,Mode=TwoWay}" Width="140"/>
+      <TextBlock Text="~" Margin="10,0"/>
+      <DatePicker x:Name="SettlementTo" SelectedDate="{Binding To,Mode=TwoWay}" Width="140"/>
+      <Button Content="오늘" Tag="TODAY" Click="Period_Click" Margin="10,0,4,0"/>
+      <Button Content="이번 주" Tag="WEEK" Click="Period_Click" Margin="0,0,4,0"/>
+      <Button Content="이번 달" Tag="MONTH" Click="Period_Click" Margin="0,0,10,0"/>
+      <Button x:Name="SettlementQuery" Content="실적 조회" Click="Query_Click" Style="{StaticResource AdminPrimaryButton}" IsEnabled="{Binding CanQuery}"/>
+      <Button x:Name="SaveSettlementPdf" Content="PDF 저장" Click="Save_Click" IsEnabled="{Binding CanSave}"
+              Style="{StaticResource AdminPrimaryButton}" Margin="8,0,0,0"/>
+     </WrapPanel>
+     <TextBlock Text="한국시간 기준 · 종료일 포함 · 최대 366일" Foreground="{StaticResource Muted}" FontSize="13" Margin="0,8,0,0"/>
+    </StackPanel>
+   </Border>
    <TextBlock x:Name="SettlementStatus" Text="{Binding Status}" TextWrapping="Wrap" Margin="0,10" Foreground="#925100"/>
-   <Border BorderBrush="#D5DFEA" BorderThickness="1" CornerRadius="6" Padding="12,0">
+   <Border BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="6" Padding="12,0">
+    <Border.Style><Style TargetType="Border">
+     <Style.Triggers><DataTrigger Binding="{Binding Report}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+    </Style></Border.Style>
    <ItemsControl ItemsSource="{Binding Metrics}">
     <ItemsControl.ItemTemplate><DataTemplate>
      <Border BorderBrush="#E5EBF2" BorderThickness="0,0,0,1" Padding="4,9">
@@ -33,25 +41,51 @@
     </DataTemplate></ItemsControl.ItemTemplate>
    </ItemsControl>
    </Border>
-   <GroupBox Header="허브별 하역 완료 회차" Margin="0,10">
-    <ItemsControl ItemsSource="{Binding Hubs}" Margin="10"><ItemsControl.ItemTemplate><DataTemplate>
+   <Grid Margin="0,10">
+    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Card}" Margin="0,0,6,0" MinHeight="176" Padding="0">
+    <DockPanel>
+     <Border DockPanel.Dock="Top" Background="{StaticResource PanelHeader}" CornerRadius="7,7,0,0" Padding="14,10">
+      <TextBlock Text="허브별 하역 완료 회차" FontWeight="SemiBold" />
+     </Border>
+     <Grid>
+     <ItemsControl x:Name="HubsList" ItemsSource="{Binding Hubs}" Margin="10"><ItemsControl.ItemTemplate><DataTemplate>
      <StackPanel Orientation="Horizontal"><TextBlock Text="{Binding Destination,StringFormat='목적지 {0}번'}" Width="160"/><TextBlock Text="{Binding Count,StringFormat='{}{0} 회차'}"/></StackPanel>
     </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-   </GroupBox>
-   <GroupBox Header="오류·검사 분류별 기록" Margin="0,0,0,10">
-    <ItemsControl ItemsSource="{Binding Errors}" Margin="10"><ItemsControl.ItemTemplate><DataTemplate>
+     <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Muted}">
+      <TextBlock.Style><Style TargetType="TextBlock">
+       <Setter Property="Visibility" Value="Collapsed" />
+       <Setter Property="Text" Value="조회된 기록 없음" />
+       <Style.Triggers>
+        <DataTrigger Binding="{Binding Report}" Value="{x:Null}"><Setter Property="Text" Value="조회 결과 대기" /></DataTrigger>
+        <DataTrigger Binding="{Binding ElementName=HubsList, Path=HasItems}" Value="False"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+      </Style></TextBlock.Style>
+     </TextBlock>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,0" MinHeight="176" Padding="0">
+    <DockPanel>
+     <Border DockPanel.Dock="Top" Background="{StaticResource PanelHeader}" CornerRadius="7,7,0,0" Padding="14,10">
+      <TextBlock Text="오류·검사 분류별 기록" FontWeight="SemiBold" />
+     </Border>
+     <Grid>
+     <ItemsControl x:Name="ErrorsList" ItemsSource="{Binding Errors}" Margin="10"><ItemsControl.ItemTemplate><DataTemplate>
      <StackPanel Orientation="Horizontal"><TextBlock Text="{Binding Label}" Width="260"/><TextBlock Text="{Binding Count,StringFormat='{}{0} 건'}"/></StackPanel>
     </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-   </GroupBox>
-   <Expander Header="한국시간 일별 접수 내역" Margin="0,0,0,10">
-    <ItemsControl ItemsSource="{Binding DailyOrders}"><ItemsControl.ItemTemplate><DataTemplate>
-     <StackPanel Orientation="Horizontal"><TextBlock Text="{Binding Date}" Width="180"/><TextBlock Text="{Binding Count,StringFormat='{}{0} 건'}"/></StackPanel>
-    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-   </Expander>
-   <TextBlock Text="{Binding Notes}" TextWrapping="Wrap" FontSize="12"/>
-   <TextBlock x:Name="SettlementPdfContents" Text="{Binding PdfContents}" TextWrapping="Wrap" Margin="0,12,0,0"/>
-   <Button x:Name="SaveSettlementPdf" Content="조회 결과를 PDF로 저장" Click="Save_Click" IsEnabled="{Binding CanSave}" Margin="0,14,0,0" HorizontalAlignment="Left"/>
-   <TextBlock x:Name="SettlementSaveStatus" Text="{Binding Status}" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="#925100"/>
+     <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Muted}">
+      <TextBlock.Style><Style TargetType="TextBlock">
+       <Setter Property="Visibility" Value="Collapsed" />
+       <Setter Property="Text" Value="조회된 기록 없음" />
+       <Style.Triggers>
+        <DataTrigger Binding="{Binding Report}" Value="{x:Null}"><Setter Property="Text" Value="조회 결과 대기" /></DataTrigger>
+        <DataTrigger Binding="{Binding ElementName=ErrorsList, Path=HasItems}" Value="False"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+      </Style></TextBlock.Style>
+     </TextBlock>
+     </Grid>
+    </DockPanel>
+   </Border>
+   </Grid>
   </StackPanel>
  </ScrollViewer>
 </UserControl>

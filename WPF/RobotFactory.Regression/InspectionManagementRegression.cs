@@ -30,18 +30,19 @@ static partial class Program
                 "selected reinspection supplies its correlated metadata");
             Check(await view.InspectionImageAsync() is { Image.PixelWidth: 12 }, "reinspection JPEG");
             var screen = CreateManagementView(view);
-            var inspectionDetails = (Expander)screen.FindName("InspectionDetailsExpander");
-            inspectionDetails.IsExpanded = true;
             screen.Measure(new Size(1500, 950));
             screen.Arrange(new Rect(0, 0, 1500, 950));
             screen.UpdateLayout();
             await screen.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-            var picker = (ComboBox)screen.FindName("InspectionPicker");
+            var picker = (ListBox)screen.FindName("InspectionPicker");
             var details = (TextBlock)screen.FindName("InspectionEvidenceDetails");
-            var photoState = (TextBlock)screen.FindName("InspectionPhotoState");
+            var evidence = (Expander)screen.FindName("InspectionEvidence");
+            Check(!evidence.IsExpanded, "inspection identifiers start collapsed");
+            evidence.IsExpanded = true;
             var photoButton = (Button)screen.FindName("OpenInspectionPhoto");
-            Check(Equals(picker.SelectedItem, view.SelectedInspectionChoice) && picker.Items.Count == 2 &&
-                details.Text.Contains(wire.Rework.ToString()) && photoButton.IsEnabled, $"inspection screen binds selection, details and photo action: {picker.SelectedItem}, {picker.Items.Count}, {details.Text}, {photoButton.IsEnabled}");
+            Check(Equals(picker.SelectedItem, view.SelectedInspectionChoice) && picker.Items.Count == 2 && view.InspectionChoices[0] is { AttemptNumber: 2, VerdictLabel: "합격" } &&
+                view.InspectionChoices[1] is { AttemptNumber: 1, VerdictLabel: "부품 누락" } &&
+                picker.Visibility == Visibility.Visible && picker.ActualHeight > 0 && details.Text.Contains(wire.Rework.ToString()) && photoButton.IsEnabled, $"inspection screen binds selection, details and photo action: {picker.SelectedItem}, {picker.Items.Count}, {details.Text}, {photoButton.IsEnabled}");
             var earlier = view.InspectionChoices.Single(item => item.Target.InspectionId == wire.First);
             picker.SelectedItem = earlier;
             await Until(() => view.Inspection?.InspectionId == wire.First.ToString());
@@ -96,7 +97,7 @@ static partial class Program
             view.SelectedInspectionChoice = earlier;
             view.SelectedInspectionChoice = later;
             await Until(() => view.Inspection?.InspectionId == wire.Second.ToString());
-            Check(view.InspectionPhotoStatus == "보관 사진 없음" && photoState.Text == "보관 사진 없음" &&
+            Check(view.InspectionPhotoStatus == "보관 사진 없음" && Equals(photoButton.ToolTip, "보관 사진 없음") &&
                 !photoButton.IsEnabled, "inspection without any photo is reflected in the actual screen");
 
             Check(view.PalletRows.Single(row => row.Pallet.PalletId == "P-1").StateLabel == "작업자 회수 대기" &&

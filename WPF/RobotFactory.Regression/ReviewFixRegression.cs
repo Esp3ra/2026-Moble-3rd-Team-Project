@@ -23,6 +23,14 @@ static partial class Program
             Check(model.OrderState == "PENDING" && model.Orders.Count == 0 &&
                 model.Alert.Contains("검사 결과 확인 필요") && model.Summary.Contains("정차 유지"),
                 $"empty initial PENDING filter still warns about the running cycle's failed inspection: {model.OrderState}, {model.Orders.Count}, {model.Alert}, {model.Summary}, {model.ConnectionStatus}");
+            wire.ReworkHold = true;
+            await model.RefreshAsync();
+            Check(model.HeaderSummary == "검사 확인 필요" && model.HeaderWarning.Contains("검사 QR을 읽지 못했습니다"),
+                "existing current-cycle history supplies the blocked rework reason");
+            wire.ReworkHold = false;
+            await model.RefreshAsync();
+            Check(!model.HeaderWarning.Contains("검사 QR을 읽지 못했습니다"),
+                "old rework warning clears when it is no longer in the current inspection history");
             wire.PendingOrder = true;
             await model.RefreshAsync();
             model.SelectedOrder = model.Orders.Single();
@@ -148,7 +156,7 @@ static partial class Program
         public Guid LastInspection;
         public int InspectionGets;
         public Guid Cycle = Guid.NewGuid();
-        public bool PendingOrder, Pass, FailInspection, FailHistory, ReworkPending, SecondAttempt;
+        public bool PendingOrder, Pass, FailInspection, FailHistory, ReworkPending, SecondAttempt, ReworkHold;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -174,6 +182,7 @@ static partial class Program
                 if (ReworkPending) rows.Add(RowHistory(failed, "REWORK_REQUESTED", 1));
                 rows.Add(RowHistory(!ReworkPending && Pass ? passed : failed,
                     !ReworkPending && Pass ? "INSPECTION_PASS" : "INSPECTION_PART_MISSING", 0));
+                if (ReworkHold) rows.Add(RowHistory(failed, "INSPECTION_QR_UNREADABLE", 1));
                 payload = new HistoryPageV1(rows, null);
             }
             if (path.StartsWith("/api/v1/inspections/"))
