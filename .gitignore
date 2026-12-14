@@ -1,6 +1,7 @@
 # Local secrets and data; keep sanitized examples and SQL source under version control.
 .env
 .env.*
+AGV/AgvRouteTest/agv_secrets.h
 !.env.example
 !.env.*.example
 *.pem
@@ -15,6 +16,7 @@
 *.sqlite3-*
 *.bak
 backups/
+sqlite-recovery-backups/
 
 # IDE, dependency and generated build files.
 .vs/
@@ -35,3 +37,6 @@ coverage/
 TestResults/
 .DS_Store
 Thumbs.db
+
+# Retired local robot-arm experiments. Product modules live in devices/mycobot_pi/.
+/Raspberry PI/

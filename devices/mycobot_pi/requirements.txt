@@ -1,0 +1,4 @@
+Flask>=3.0,<4
+numpy>=1.24,<3
+pymycobot==3.9.9
+pyserial>=3.5,<4

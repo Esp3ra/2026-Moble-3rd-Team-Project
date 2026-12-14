@@ -1,0 +1,14 @@
+담당 2: 부품 재고 / 기존 재입고 / 신규 팔레트 회수 등록
+
+작업 유형: 사용자가 이 프롬프트를 후속 담당 작업으로 전달하면 아래 담당 범위의 실제 구현을 진행한다. 필요한 정책·계약 합의가 없는 부분은 먼저 확정한다. 커밋·push·PR은 해당 사용자의 제출 요청 범위에 따른다. 이 파일을 작성한 원래 UI 작업에서는 실제 신규 기능을 구현하지 않았다.
+
+대상 Esp3ra/2026-Moble-3rd-Team-Project. AGENTS.md와 docs/TEAM.md, 이 폴더 README.md를 먼저 확인한다. 실제 Git 루트·원격·Alpha 최신 상태와 로컬 변경을 보존한다. 현재 UI 초안 반영 여부부터 확인한다. 기능 구현은 별도 요청 시 수행하며 커밋·push·PR은 해당 작업의 사용자 요청 범위에 따른다.
+
+현재 구현: GET /api/v1/stock 조회 및 POST /api/v1/stock/restocks 재입고는 구현되어 있다. WPF DashboardManagement.cs의 RestockEntry/GetRestockEntry/RestockAsync와 확인 대화상자·request_id 재사용·서버 응답 확인을 재사용한다. H1,H2,ARM_1,ARM_2,ARM_3,BODY 여섯 키를 유지한다. ARM_1~3은 좌우 공용으로 같은 종류 두 팔이면 2개 차감한다. 재고 추가 API를 새로 복제하지 않는다. 서버 stock/restocks는 SUPER_ADMIN 권한, 양의 정수, 멱등 처리, 감사 기록을 이미 적용한다.
+화면: 작업자 영역은 부품별 실제 가용 수량 읽기 전용. 관리자 재고 탭에는 기존 부품 선택·추가 수량·재입고 등록이 있다. 조회 실패 때 이전 값을 정상 최신 값으로 오인시키지 말고 안내한다. 예시 수량을 운영 값으로 넣지 않는다.
+
+신규 팔레트 회수: 현재 하역 종료 시 AWAIT_MANUAL_RETURN으로 바뀌며 완료 등록 API는 없다. UI RegisterPalletReturn/PalletRecoveryConfirm은 현재 비활성이다. 실제 회수·재적재 후 작업자가 특정 팔레트를 선택·확인해 등록하는 기능이다. 장비가 자동 회수하는 명령이 아니다.
+구현 전 담당 4와 등록 허용 역할, 관리자와 API 경로/요청/응답/오류/DB 전환 계약을 합의한다. 임의 승인 역할이나 엔드포인트를 확정하지 않는다. AWAIT_MANUAL_RETURN → READY만 허용하고 동작 중/다른 회차에 배정된 팔레트를 회수 등록하지 못하게 서버에서 확인한다. 요청 ID·팔레트 식별·현재 상태/버전 등 합의한 검증과 DB 트랜잭션·중복 요청·감사 기록을 설계한다. 회수 등록으로 부품 재고를 증감하지 않는다. 응답 유실은 상태 조회로 확인하고 가짜 성공/동작 재실행을 금지한다. 부팅/로그아웃 시 체크와 대상 선택을 초기화한다.
+
+주요 경로: ViewModels/DashboardManagement.cs, Services/FactoryModels.cs, server/mobot/factory_v1/{api,engine,db}.py 및 관련 schema/계약/테스트. API·DB·공통 DTO는 합의 후 필요한 부분만 변경한다. 신규 WPF 로직은 DashboardPalletRecovery.cs 등 전용 partial과 전용 서비스/시험으로 분리하고 공통 XAML 연결은 담당 1과 조율한다.
+완료 조건: 재입고 기존 검증 유지, 회수 대기만 등록 가능, 실제 확인 없이는 쓰기 불가, 더블클릭/동시 요청/응답 유실/재시작/잘못된 팔레트/권한 오류에 상태 오염 없음. 회수 후 조회로 READY 확인. 원격 단절 시 버튼 비활성. 서버·WPF 단위/계약/회귀 검증과 실차 결과 구분. 현재 업무 로직은 아직 구현하지 않은 UI 초안이므로 별도 구현 요청·계약 합의 전에는 미구현 버튼을 활성화하지 않는다.
