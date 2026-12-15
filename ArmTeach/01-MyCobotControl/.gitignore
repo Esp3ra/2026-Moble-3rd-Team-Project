@@ -1,0 +1,8 @@
+.venv/
+app/
+app-next/
+src/bin/
+src/obj/
+__pycache__/
+*.pyc
+test-artifacts/

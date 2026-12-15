@@ -1,0 +1,11 @@
+@echo off
+cd /d "%~dp0"
+if not exist ".venv\Scripts\python.exe" (
+    echo Run Setup.ps1 first.
+    pause
+    exit /b 1
+)
+".venv\Scripts\python.exe" temperature_check.py %*
+set "TEMPERATURE_CHECK_EXIT=%ERRORLEVEL%"
+pause
+exit /b %TEMPERATURE_CHECK_EXIT%
